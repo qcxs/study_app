@@ -1,0 +1,119 @@
+# study_app — 学习通跨平台客户端（非官方）
+
+用 Flutter 编写的学习通（`com.chaoxing.mobile`）第三方客户端，支持 **Android** 与 **Windows**。
+它不修改、不劫持官方 App，而是自己搭一个网页容器，把页面需要的运行环境（桥接、UA、设备信息、签名）按官方规则补齐，
+让官方 H5 像在官方 App 里一样工作；课程、章节、视频、考试、签到这类功能则直接走原生接口。
+
+## 关于这个项目（正向实践）
+
+学习通的第三方玩法，过去主要是**逆向**：脱壳、重打包、注入脚本，在官方 App 上修修改改。
+框架是别人的，能改什么、能改多深，取决于官方留下了多少口子。
+
+AI 时代，写代码不再是门槛，**正向**（从零自己实现一个客户端）成了一条更自由的路：
+
+- **自定义程度高**：界面、交互、功能完全由自己决定，不必迁就官方 App 的结构；
+- **理解更深**：页面依赖的运行环境都要自己实现一遍，做过之后，对学习通的工作方式会比只看逆向结论清楚得多；
+- **维护自主**：官方更新时不必重走改包流程，只需跟着接口变化调整。
+
+本项目就是这条路线的证明：不靠改包、不靠 hook，也能做出一个用起来顺手的学习通客户端。
+
+## 已实现的功能
+
+- **信息架构**：两 tab（**课程** / **我的**）；设置是独立页；统一登录页（扫码 / 密码 / 网页 / Cookie 四 tab，宽/窄屏自适应）+ 头像「账号」弹窗（切换 / 删除 / 添加账号）。
+- **多账号**：按 uid 去重，资料、课程缓存、SSO 凭据按账号隔离；点顶栏/侧栏头像可切号、退出。
+- **课程**：原生课程列表（含「我教的课」）、章节树、视频播放 + 任务点上报、课程更多（成员 / 学习记录 / 简介 / 考核）。
+- **考试 / 签到**：手机端进入考试 + 交卷；全类型签到（普通 / 签到码 / 手势 / 二维码 / 拍照 / 位置 / 位置 + 人脸）。
+- **网页控制台**：内置 WebView 控制台承载所有 H5 页面，桥脚本常驻注入，另有可选用户脚本（如考试页解除粘贴限制）。
+- **相机**：Android 实时扫码 + 系统相机；Windows 抓拍 + 纯 Dart 解码。
+- **双端适配**：Android + Windows，窗口尺寸与位置持久化。
+
+> 功能会随开发继续补齐，具体以代码为准。
+
+## 声明（请先阅读）
+
+> [!WARNING]
+> **本项目仅供学习交流，请先阅读以下声明再使用：**
+>
+> - 本项目为第三方**非官方**客户端，与超星 / 学习通官方无关；
+> - 只是证明**正向路线可行**，**不保证功能可用**，也不保证持续维护；
+> - **禁止用于考试等敏感场景**，也请勿用于任何违反学校规定或法律法规的用途；
+> - 使用本项目（含由它 fork 出的版本）所造成的一切后果，**由使用者自行承担**；
+> - 推荐 **fork 后自行分析和开发**，请遵守开源协议（[GPLv3](LICENSE)）。
+
+## 目录
+
+```
+lib/
+├─ main.dart
+├─ app/                        外壳：MaterialApp / 两 tab / 导航 / 顶栏入口（扫一扫 + 账号头像）
+├─ core/                       纯能力层（不依赖 Flutter 页面）
+│  ├─ net/                     cx_http / cx_client / cx_headers / cx_ua / http_cookies
+│  ├─ api/                     各域接口（URL + 请求 + 解析）：course / chapter / video / course_info /
+│  │                           course_detail / course_more / study_record / notice / native_login /
+│  │                           qr_login / sso_client / version_watch
+│  ├─ model/                   纯数据模型：course / chapter / video / user_profile / account_entry
+│  ├─ auth/                    account（多账号会话）/ account_storage / cookie_codec / sso_bootstrap
+│  ├─ sign/                    签到协议：sign_photo / sign_face / sign_location / sign_device_code
+│  ├─ ua/                      ua_algorithm / pc_ua_algorithm / ua_presets（数据+规则）/ ua_types（枚举+UaPreset）/ cx_target
+│  ├─ settings/                app_settings / host_config / app_store / app_paths / course_store
+│  ├─ platform/                native_channel / image_cache / local_env / aes128 / scan_content
+│  └─ ui/                      通用组件：ui_kit / async_view / cx_image / user_avatar / screen_size_ext
+├─ web/                        WebView 宿主抽象 + 平台实现（inappwebview / windows）+ page_advisor + exit_guard
+├─ bridge/                     JSBridge 宿主侧
+│  ├─ bridge_assets.dart / bridge_dispatcher.dart
+│  └─ handlers/                按域注册 + CLIENT_* 通知处理（env / sign / user / host / notification / support）
+├─ features/                   用户可见页面
+│  ├─ console/                 内置网页控制台（web_console_page.dart + web_console/ 子件 + 收藏 / 历史 / 桥测试页）
+│  ├─ course/                  课程列表 / 卡片 / 首页 / 章节 / 视频 / 更多 / 成员 / 学习记录
+│  ├─ account/                 统一登录页（login_page + tabs/ 四面板）/ web_login_page /
+│  │                           account_switcher_dialog（切换 / 删除 / 添加账号）/ cookie_login_dialog 薄壳
+│  ├─ profile/                 「我的」
+│  ├─ scan/                    相机扫码 / 拍照（Android + Windows）
+│  ├─ sign/                    签到 UI 弹窗（位置库 / 扫码输入 / 照片来源）
+│  └─ settings/                设置页 + 分组页 + widgets/*
+├─ diag/                       诊断日志（bridge_log）
+├─ inject/                     用户脚本开关（assets/inject/）
+└─ debug/                      cx_control（ext.cxapp.*）+ VM Service beacon
+
+assets/bridge/cx_bridge.js     注入脚本（桥对象 + 反检测 + webRequestSign + CLIENT_* 通知）
+assets/inject/                 可选用户脚本（如 exam_unlock_paste.js）
+test/                          按 lib/ 镜像分目录：core/ bridge/ features/ app/ web/ inject/
+```
+
+## 构建与运行
+
+需要 Flutter 3.44+（Dart 3.12+）。
+
+```bash
+flutter pub get
+flutter run -d windows      # 桌面（WebView2）
+flutter run -d <android>    # Android
+flutter analyze
+flutter test
+node tool/smoke_bridge.js   # 注入脚本冒烟（不需要 Flutter）
+```
+
+## 调试
+
+- debug 构建会在 VM Service 中注册 `ext.cxapp.*` 控制面扩展（切 tab / 开页面 / 读状态 / 改设置），release 下为空操作。
+- debug 构建启动时会把 VM Service 地址写入 App 私有目录的 `cx_vm_service.txt`（地址 / pid / 时间戳），方便外部调试工具免 logcat 直接 attach。
+- 桌面端 WebView2 开启本地调试端口 `9223`（仅绑定 `127.0.0.1`）；手机端 WebView 调试端口由外部工具通过 `adb forward` 转发。
+
+## 工程约定
+
+1. **一律 `package:` 绝对导入**（`always_use_package_imports`）。
+2. **分层方向**：`app → features → core / web / bridge`；`core / web / bridge` 不反向引用 `features / app`。
+3. **源自 APK 的能力固定手机 App UA**（`WebConsolePage.apk` / `CxHeaders.api()`），全局 UA 只服务网页行为。
+4. **接口来源：APK 反编译优先**，HTML 解析只用于 H5 自带页面（如课程首页取 `enc/openc`）。
+5. 测试数据使用 `9` 开头的合成号段，不包含真实账号信息。
+
+## 已知限制
+
+- UA 尾部标记必须由算法生成（`core/ua/ua_algorithm.dart`），不要手写；
+- Windows 端 `CookieManager` 读写不稳定，cookie 一律走 WebView 宿主钩子（`Account.cookieReader/Writer/Clearer`）；
+- 官方部分容器用腾讯 X5 内核，本宿主用系统 WebView，深度内核指纹可能露；
+- 服务端侧（抓拍 / 人脸 / 心跳 / 交卷落库）不受宿主控制。
+
+## 许可证
+
+本项目采用 [GNU General Public License v3.0](LICENSE)（GPLv3）发布。

@@ -1,0 +1,55 @@
+name: study_app
+description: "跨平台学习通客户端（课程/考试/作业/签到），WebView + JSBridge 复刻层"
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.12.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  # WebView（Android / iOS / macOS / Windows 同一套；Windows 用 third_party 的 fork）
+  # UA 算法要用 MD5（schild）
+  crypto: ^3.0.6
+  mobile_scanner: ^7.5.1
+  # 相机：Android 扫码用 mobile_scanner；Windows 没有手机端扫码后端，
+  # 用 camera + camera_windows 做预览/抓拍，再用 image + zxing2 纯 Dart 解码二维码。
+  camera: ^0.12.2
+  camera_windows: ^0.3.1
+  image: ^4.13.1
+  zxing2: ^0.2.4
+  # 拍照（签到/人脸）：手机端调系统相机；CAMERA 已在清单声明，
+  # 运行时授权走原生通道（`cx/native` 的 requestCameraPermission），不引 permission_handler。
+  image_picker: ^1.2.4
+  sembast: ^3.10.2
+  flutter_inappwebview: ^6.1.5
+  # 课程瀑布流（SliverMasonryGrid.count）
+  flutter_staggered_grid_view: ^0.7.0
+  webview_flutter_windows: ^1.3.2
+  cached_network_image: 3.4.1
+  flutter_cache_manager: 3.4.1
+  file: 7.0.1
+  file_picker: ^13.6.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/bridge/
+    # 用户脚本（可开关的实验性补丁，见 lib/inject/user_scripts.dart）
+    - assets/inject/
+    # 品牌 logo（由 tool/gen_icons.py 从 branding/logo.png 同步过来）
+    - assets/branding/
+
+# 上游 flutter_inappwebview_windows 把 WinRT/COM 资源存成静态智能指针，
+# 会导致重复初始化/退出时崩溃；third_party 下是修复过的 fork。
+dependency_overrides:
+  flutter_inappwebview_windows:
+    path: third_party/flutter_inappwebview_windows
