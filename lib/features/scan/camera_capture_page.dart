@@ -1,6 +1,7 @@
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:study_app/app/open_page.dart';
 import 'package:study_app/features/scan/qr_decode.dart';
 
 /// 应用内相机页（Windows 专用）。
@@ -16,6 +17,7 @@ class CameraCapturePage extends StatefulWidget {
     this.preferFrontCamera = false,
     this.title = '',
     this.hint = '',
+    this.allowManualUrl = false,
   });
 
   final CameraPageMode mode;
@@ -24,6 +26,9 @@ class CameraCapturePage extends StatefulWidget {
   final bool preferFrontCamera;
   final String title;
   final String hint;
+
+  /// 扫码页右上角是否给一个「输入网址」按钮（截图里/没相机时也能进网页）。
+  final bool allowManualUrl;
 
   @override
   State<CameraCapturePage> createState() => _CameraCapturePageState();
@@ -136,7 +141,17 @@ class _CameraCapturePageState extends State<CameraCapturePage> {
         ? widget.title
         : (_isScan ? '扫码' : '拍照');
     return Scaffold(
-      appBar: AppBar(title: Text(title)),
+      appBar: AppBar(
+        title: Text(title),
+        actions: <Widget>[
+          if (widget.allowManualUrl)
+            IconButton(
+              tooltip: '输入网址',
+              icon: const Icon(Icons.keyboard),
+              onPressed: () => openManualUrlPage(context),
+            ),
+        ],
+      ),
       body: _buildBody(),
     );
   }

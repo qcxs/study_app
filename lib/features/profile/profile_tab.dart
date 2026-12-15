@@ -12,6 +12,9 @@ import 'package:study_app/core/ua/ua_presets.dart';
 import 'package:study_app/core/model/user_profile.dart';
 import 'package:study_app/features/account/account_switcher_dialog.dart';
 import 'package:study_app/features/account/login_page.dart';
+import 'package:study_app/features/console/favorites.dart';
+import 'package:study_app/features/console/history.dart';
+import 'package:study_app/features/console/web_console/console_bookmarks_sheet.dart';
 import 'package:study_app/features/settings/settings_page.dart';
 import 'package:study_app/features/settings/widgets/settings_shell.dart';
 
@@ -70,6 +73,50 @@ class _ProfileTabState extends State<ProfileTab> {
     openCxTarget(context, CxTargets.home);
   }
 
+  /// 收藏夹：点一项就按它的 UA 策略新开一页（考试手机版 / PC 版 / 登录页都能直达）。
+  Future<void> _openFavorites() async {
+    await showConsoleFavoritesSheet(
+      context,
+      currentUrl: '',
+      currentTitle: '',
+      onOpenFavorite: (WebFavorite f) {
+        if (f.url.trim().isEmpty) {
+          settingsToast(context, '这一项还没有地址：先在网页控制台里打开后收藏');
+          return;
+        }
+        openWebPage(context, title: f.title, url: f.url, policy: f.policy);
+      },
+      onToast: (String message) => settingsToast(context, message),
+    );
+  }
+
+  /// 历史：按**当时那一端**重开（记录里存了 `surface`：mobile / pc）；
+  /// 老数据没有 surface 时跟当前设置。一次性考试入口由 `openWebPage` 拦下并引导去考试列表。
+  Future<void> _openHistory() async {
+    await showConsoleHistorySheet(
+      context,
+      onLoadUrl: (String url) {
+        final String surface = WebHistory.all()
+            .firstWhere(
+              (WebHistoryEntry e) => e.url == url,
+              orElse: () => WebHistoryEntry(
+                url: url,
+                title: '',
+                visitedAt: DateTime.now(),
+              ),
+            )
+            .surface;
+        openWebPage(
+          context,
+          title: '',
+          url: url,
+          policy: surface == 'mobile' ? UaPolicy.mobile : UaPolicy.follow,
+        );
+      },
+      onToast: (String message) => settingsToast(context, message),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -107,6 +154,8 @@ class _ProfileTabState extends State<ProfileTab> {
                   onAccounts: _accounts,
                   onSettings: _openSettings,
                   onBrowser: _openBrowser,
+                  onFavorites: _openFavorites,
+                  onHistory: _openHistory,
                 ),
                 const SettingsFooter(),
                 const SizedBox(height: 16),
@@ -199,7 +248,7 @@ class _ProfileCard extends StatelessWidget {
   }
 }
 
-/// 入口列表：登录和账号管理 / 设置 / 打开网页。
+/// 入口列表：登录和账号管理 / 收藏 / 历史 / 设置 / 打开网页。
 ///
 /// 未登录时也给「设置」——UA、注入脚本这些是登录前就该能改的。
 class _Entries extends StatelessWidget {
@@ -207,17 +256,23 @@ class _Entries extends StatelessWidget {
     required this.onAccounts,
     required this.onSettings,
     required this.onBrowser,
+    required this.onFavorites,
+    required this.onHistory,
   });
 
   final VoidCallback onAccounts;
   final VoidCallback onSettings;
   final VoidCallback onBrowser;
+  final VoidCallback onFavorites;
+  final VoidCallback onHistory;
 
   @override
   Widget build(BuildContext context) {
     final ColorScheme cs = Theme.of(context).colorScheme;
     final bool mobile = AppSettings.instance.uaSurface == CxSurface.mobile;
     final int accountCount = Account.instance.accounts.length;
+    final int favoriteCount = WebFavorites.all().length;
+    final int historyCount = WebHistory.all().length;
     // 用 Material 而不是带背景色的 Container：ListTile 的底色与水波纹
     // 画在最近的 Material 上，被 DecoratedBox 盖住会触发框架断言。
     return Material(
@@ -241,6 +296,30 @@ class _Entries extends StatelessWidget {
             ),
             trailing: const Icon(Icons.chevron_right),
             onTap: onAccounts,
+          ),
+          Divider(height: 1, indent: 56, color: cs.outlineVariant),
+          ListTile(
+            leading: const Icon(Icons.bookmarks_outlined),
+            title: const Text('收藏'),
+            subtitle: Text(
+              '共 $favoriteCount 项（含内置）· 点一下直接打开',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: onFavorites,
+          ),
+          Divider(height: 1, indent: 56, color: cs.outlineVariant),
+          ListTile(
+            leading: const Icon(Icons.history),
+            title: const Text('历史'),
+            subtitle: Text(
+              historyCount == 0 ? '还没有浏览记录' : '共 $historyCount 条 · 点一下重新打开',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: onHistory,
           ),
           Divider(height: 1, indent: 56, color: cs.outlineVariant),
           ListTile(

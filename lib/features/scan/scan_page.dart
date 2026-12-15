@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:study_app/app/open_page.dart';
 import 'package:study_app/features/scan/camera_capture_page.dart';
 import 'package:study_app/features/scan/camera_support.dart';
 
@@ -10,11 +11,19 @@ import 'package:study_app/features/scan/camera_support.dart';
 ///   * Windows：`camera_windows` 预览 + 抓拍一张，再用纯 Dart 解码
 ///     （`CameraCapturePage`），因为 Windows 上没有实时取流后端；
 ///   * 其它平台：提示当前平台没有相机后端。
+///
+/// [allowManualUrl] 为 true 时，页面右上角多一个「输入网址」按钮（快捷扫码入口用）。
 class ScanPage extends StatelessWidget {
-  const ScanPage({super.key, this.title = '', this.hint = ''});
+  const ScanPage({
+    super.key,
+    this.title = '',
+    this.hint = '',
+    this.allowManualUrl = false,
+  });
 
   final String title;
   final String hint;
+  final bool allowManualUrl;
 
   /// 当前平台有没有可用的相机扫码后端。
   static bool get supported => CameraSupport.supported;
@@ -28,9 +37,22 @@ class ScanPage extends StatelessWidget {
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Text(
-              '${CameraSupport.unavailableReason}。\n请改用手动输入/粘贴。',
-              textAlign: TextAlign.center,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  '${CameraSupport.unavailableReason}。\n请改用手动输入/粘贴。',
+                  textAlign: TextAlign.center,
+                ),
+                if (allowManualUrl) ...<Widget>[
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: () => openManualUrlPage(context),
+                    icon: const Icon(Icons.keyboard, size: 18),
+                    label: const Text('输入网址打开'),
+                  ),
+                ],
+              ],
             ),
           ),
         ),
@@ -41,18 +63,28 @@ class ScanPage extends StatelessWidget {
         mode: CameraPageMode.scan,
         title: pageTitle,
         hint: hint,
+        allowManualUrl: allowManualUrl,
       );
     }
-    return _LiveScannerPage(title: pageTitle, hint: hint);
+    return _LiveScannerPage(
+      title: pageTitle,
+      hint: hint,
+      allowManualUrl: allowManualUrl,
+    );
   }
 }
 
 /// 手机端：`mobile_scanner` 实时扫码。
 class _LiveScannerPage extends StatefulWidget {
-  const _LiveScannerPage({required this.title, required this.hint});
+  const _LiveScannerPage({
+    required this.title,
+    required this.hint,
+    required this.allowManualUrl,
+  });
 
   final String title;
   final String hint;
+  final bool allowManualUrl;
 
   @override
   State<_LiveScannerPage> createState() => _LiveScannerPageState();
@@ -89,6 +121,12 @@ class _LiveScannerPageState extends State<_LiveScannerPage> {
       appBar: AppBar(
         title: Text(widget.title),
         actions: <Widget>[
+          if (widget.allowManualUrl)
+            IconButton(
+              tooltip: '输入网址',
+              icon: const Icon(Icons.keyboard),
+              onPressed: () => openManualUrlPage(context),
+            ),
           IconButton(
             tooltip: '手电筒',
             icon: const Icon(Icons.flashlight_on),

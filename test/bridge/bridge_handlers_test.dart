@@ -41,10 +41,20 @@ void main() {
     expect(kHandledNotifications.isNotEmpty, isTrue);
     expect(kHandledNotifications.toSet().length, kHandledNotifications.length);
     for (final String n in kHandledNotifications) {
-      expect(n.startsWith('CLIENT_'), isTrue, reason: n);
+      // 官方协议名以 `CLIENT_` 为主，另有少量历史命名（`FAST_PUNCH_STATUS` 等），
+      // 统一要求「大写 + 下划线」即可。
+      expect(RegExp(r'^[A-Z][A-Z0-9_]+$').hasMatch(n), isTrue, reason: n);
     }
     // 考试最关键的两条必须在
     expect(kHandledNotifications, contains('CLIENT_LOGIN_STATUS'));
     expect(kHandledNotifications, contains('CLIENT_FORM_SIGN'));
+  });
+
+  // 设置页展示的清单和派发注册表必须是同一份，漂了就说明有一边忘了改。
+  test('kHandledNotifications 与 clientNotificationHandlers 一致', () {
+    expect(
+      kHandledNotifications.toSet(),
+      clientNotificationHandlers.keys.toSet(),
+    );
   });
 }

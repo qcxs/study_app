@@ -33,7 +33,7 @@ void main() {
       toast: (String text) {},
       openUrl: openUrl ?? (String url) {},
       openPage: openPage,
-      exitHost: () {},
+      exitHost: (String message) {},
     );
   }
 
@@ -118,7 +118,8 @@ void main() {
     expect(opened.length, 1);
     expect(opened.first[0],
         'https://mooc1.chaoxing.com/work/task-list?courseId=1&classId=2');
-    expect(reply, contains('"accepted":true'));
+    // 只做本地动作的协议不回包（官方也不回；多回一次会让页面误判）
+    expect(reply, isNull);
   });
 
   test('注入配置默认开启 newWindowAsPage', () {

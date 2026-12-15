@@ -64,7 +64,7 @@ void registerHostHandlers(BridgeDispatcher d) {
 
   d.register('host.exit',
       (String op, Map<String, dynamic> args, BridgeContext ctx) async {
-    ctx.exitHost();
+    ctx.exitHost('');
     return const BridgeReply.ok(null);
   });
 

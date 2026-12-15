@@ -19,7 +19,7 @@ void main() {
       log: log,
       toast: (String text) {},
       openUrl: (String url) {},
-      exitHost: () {},
+      exitHost: (String message) {},
     );
     dispatcher = BridgeDispatcher(log: log, configProvider: () => config);
     registerBuiltinHandlers(dispatcher);
@@ -55,14 +55,29 @@ void main() {
       expect(res['data'], isNull);
     }
     // 页面自带的 CXJSBridge.js 会直接调这个方法；必须进通知通道，不能当静态 null 吞掉。
+    // 回包形态对齐官方：在入参 payload 上补业务字段（这里补 status），而不是自造 ack。
+    config.assumeLoggedIn = true;
     final Map<String, dynamic> note = await call(
       'bridge.androidjsbridge.postNotification',
       <String, dynamic>{
-        'args': <String>['CLIENT_OPEN_URL', '{"webUrl":"https://example.com/x"}'],
+        'args': <String>['CLIENT_LOGIN_STATUS', '{"accountKey":"u1"}'],
       },
     );
     expect(note['ok'], isTrue);
-    expect((note['data'] as Map)['accepted'], isTrue);
+    final Map<String, dynamic> data = note['data'] as Map<String, dynamic>;
+    expect(data['status'], 1);
+    expect(data['accountKey'], 'u1');
+  });
+
+  test('未登记的协议回 protocolUnavailable（官方语义，页面自己降级）', () async {
+    final Map<String, dynamic> note = await call(
+      'bridge.androidjsbridge.postNotification',
+      <String, dynamic>{
+        'args': <String>['CLIENT_NOT_REGISTERED_YET', '{}'],
+      },
+    );
+    expect(note['ok'], isTrue);
+    expect((note['data'] as Map)['protocolUnavailable'], 1);
   });
 
   test('javaJs.onPasteEvent 返回空串（H5 侧按字符串处理）', () async {
@@ -128,7 +143,7 @@ void main() {
       log: log,
       toast: (String text) {},
       openUrl: (String url) {},
-      exitHost: () {},
+      exitHost: (String message) {},
       onSegmentControl:
           (List<({String title, String option})> segments, int index) {
         seen = segments;
@@ -153,7 +168,8 @@ void main() {
       },
     });
     final String? reply = await dispatcher.handleRaw(raw, segCtx);
-    expect(reply, contains('"accepted":true'));
+    // 分段切换只通知宿主，不回包
+    expect(reply, isNull);
     expect(seen, isNotNull);
     expect(
       seen!.map((({String title, String option}) s) => s.title).toList(),
@@ -161,6 +177,86 @@ void main() {
     );
     expect(seen!.last.option, 'openExamCallBack()');
     expect(defaultIndex, 0);
+  });
+
+  // 能力探测 / 状态类：桌面壳要给出「语义正确」的应答，而不是 protocolUnavailable。
+  group('能力探测类协议', () {
+    Future<String?> notif(String name) => dispatcher.handleRaw(
+          jsonEncode(<String, Object?>{
+            't': 'req',
+            'id': 'n-$name',
+            'op': 'bridge.notification',
+            'args': <String, Object?>{'name': name, 'userInfo': '{}'},
+          }),
+          ctx,
+        );
+
+    test('CLIENT_FORCE_ORIENTATION 回 result=1', () async {
+      final String? reply = await notif('CLIENT_FORCE_ORIENTATION');
+      expect(jsonDecode(reply!)['data']['result'], 1);
+    });
+
+    test('CLIENT_STATUS_BAR_HEIGHT 回 height=0（桌面没有状态栏）', () async {
+      final String? reply = await notif('CLIENT_STATUS_BAR_HEIGHT');
+      expect(jsonDecode(reply!)['data']['height'], 0);
+    });
+
+    test('CLIENT_SHAKE_STATUS 回 status=0（没有该能力）', () async {
+      final String? reply = await notif('CLIENT_SHAKE_STATUS');
+      expect(jsonDecode(reply!)['data']['status'], 0);
+    });
+
+    // 名字像"退出"，实际是**设置项**（禁/允侧滑返回）。答题页一加载就发，
+    // 曾经误挂到退出处理 → 一进答题页就把自己关掉。
+    test('CLIENT_SWIPE_EXIT 只回设置、不关页', () async {
+      bool exited = false;
+      final BridgeContext swipeCtx = BridgeContext(
+        config: config,
+        log: log,
+        toast: (String text) {},
+        openUrl: (String url) {},
+        exitHost: (String message) => exited = true,
+      );
+      final String? reply = await dispatcher.handleRaw(
+        jsonEncode(<String, Object?>{
+          't': 'req',
+          'id': 'swipe',
+          'op': 'bridge.notification',
+          'args': <String, Object?>{
+            'name': 'CLIENT_SWIPE_EXIT',
+            'userInfo': '{"forbiddenFlag":1}',
+          },
+        }),
+        swipeCtx,
+      );
+      expect(exited, isFalse);
+      final Map<String, dynamic> data = jsonDecode(reply!)['data'] as Map<String, dynamic>;
+      expect(data['forbiddenFlag'], 1);
+      expect(data['result'], 1);
+    });
+
+    test('CLIENT_BACK_HOME 触发宿主回首页且不回包', () async {
+      bool home = false;
+      final BridgeContext homeCtx = BridgeContext(
+        config: config,
+        log: log,
+        toast: (String text) {},
+        openUrl: (String url) {},
+        exitHost: (String message) {},
+        goHome: () => home = true,
+      );
+      final String? reply = await dispatcher.handleRaw(
+        jsonEncode(<String, Object?>{
+          't': 'req',
+          'id': 'home',
+          'op': 'bridge.notification',
+          'args': <String, Object?>{'name': 'CLIENT_BACK_HOME', 'userInfo': '{}'},
+        }),
+        homeCtx,
+      );
+      expect(home, isTrue);
+      expect(reply, isNull);
+    });
   });
 
   // 二维码签到：页面 `qiandao()` 调起扫一扫后等 {message, cancelFlag} 回包，
@@ -172,7 +268,7 @@ void main() {
         log: log,
         toast: (String text) {},
         openUrl: (String url) {},
-        exitHost: () {},
+        exitHost: (String message) {},
         readScanCode: () async => code,
       );
       final String raw = jsonEncode(<String, Object?>{
