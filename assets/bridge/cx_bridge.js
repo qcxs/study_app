@@ -518,7 +518,8 @@
       return;
     }
     if (n === 'CLIENT_LIMIT_KEYBOARD') {
-      setTimeout(function () { cxReplyToPage(n, { result: 1 }); }, 60);
+      // 页面是「先 bind 再 post」，监听器此时已就绪 → 同步回。
+      cxReplyToPage(n, { result: 1 });
       return;
     }
     if (n === 'CLIENT_SCREEN_MONITOR_STATUS') {

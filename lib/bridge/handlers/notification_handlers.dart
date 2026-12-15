@@ -202,6 +202,13 @@ Future<BridgeReply> handleClientNotification(
       );
       await ctx.onLoginComplete?.call();
       break;
+    case 'CLIENT_LIMIT_KEYBOARD':
+      // 考试页：页面 bind 后立刻 post，等 native 回 {result:1} 才认为「已在用学习通输入法」，
+      // 否则弹「考试需选择使用学习通输入法」。桌面壳没有该输入法，按「已满足」应答。
+      // 注意：这里的回执会被宿主再 trigger 回页面（web_console_page._onHostMessage），
+      // 若回 {accepted:true} 会让页面判为未切换 → 弹窗闪一下（切题时复现）。
+      ctx.log.add(LogKind.info, 'notification:limitKeyboard', '已满足（回 result=1）');
+      return const BridgeReply.ok(<String, Object?>{'result': 1});
     case 'CLIENT_OPEN_CHAPTER_VIDEO':
       // 由页面级 onNotification 接管（VideoPage）；这里只记一条，便于确认桥通了。
       ctx.log.add(
