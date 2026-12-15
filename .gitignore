@@ -49,3 +49,9 @@ android/local.properties
 android/.kotlin/
 tmp/
 .flutter-plugins
+
+# 正式签名（本地自放 / CI 由 Secrets 写入，不入库）
+android/key.properties
+android/app/key.jks
+*.keystore
+*.jks

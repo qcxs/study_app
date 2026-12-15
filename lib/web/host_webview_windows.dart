@@ -313,6 +313,37 @@ class WindowsWebviewHost implements WebHost {
     }
   }
 
+  /// 只清 [urls] 适用到的 cookie：逐个 URL 读出适用 cookie，再按名字 + URI 删除。
+  ///
+  /// WebView2 的 `DeleteCookies(name, uri)` 会删掉域名/路径匹配该 URI 的同名
+  /// cookie；失败只记日志，不连累后面的注入。
+  @override
+  Future<void> clearCookiesForUrls(Iterable<String> urls) async {
+    try {
+      await _start();
+    } catch (e) {
+      debugPrint('clearCookiesForUrls start failed: $e');
+      return;
+    }
+    for (final String url in urls) {
+      if (Uri.tryParse(url)?.host.isEmpty ?? true) continue;
+      try {
+        final List<WebviewCookie> cookies = await _controller.getCookies(url);
+        final Set<String> names = <String>{};
+        for (final WebviewCookie c in cookies) {
+          if (c.name.isEmpty || !names.add(c.name)) continue;
+          try {
+            await _controller.deleteCookies(c.name, uri: url);
+          } catch (e) {
+            debugPrint('deleteCookies ${c.name} failed: $e');
+          }
+        }
+      } catch (e) {
+        debugPrint('clearCookiesForUrls($url) failed: $e');
+      }
+    }
+  }
+
   /// 读 cookie（**含 HttpOnly**）：WebView2 cookie store 直接给全量，按 host 过滤。
   @override
   Future<String> readCookies(String url) async {

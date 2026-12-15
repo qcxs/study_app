@@ -420,6 +420,47 @@ class InAppWebViewHost implements WebHost {
     }
   }
 
+  /// 只清 [urls] 适用的 cookie（Android 上 `deleteCookie` 按 domain 匹配）。
+  ///
+  /// `getCookies(url)` 在多数设备上拿不到 domain（依赖 `GET_COOKIE_INFO`），
+  /// 所以每条 cookie 把三种存储形态都试一遍：`null`（host-only）、父域
+  /// `.chaoxing.com`、平台回填的 domain。删不存在的 cookie 是无副作用的空操作。
+  @override
+  Future<void> clearCookiesForUrls(Iterable<String> urls) async {
+    final CookieManager manager = CookieManager.instance();
+    for (final String url in urls) {
+      final Uri? uri = Uri.tryParse(url);
+      final String host = uri?.host ?? '';
+      if (host.isEmpty) continue;
+      try {
+        final List<Cookie> cookies = await manager.getCookies(url: WebUri(url));
+        final Set<String> names = <String>{};
+        for (final Cookie c in cookies) {
+          if (c.name.isEmpty || !names.add(c.name)) continue;
+          final List<String?> domains = <String?>[
+            null,
+            _registrableDomain(host),
+            if ((c.domain ?? '').trim().isNotEmpty) c.domain!.trim(),
+          ];
+          for (final String? domain in domains) {
+            try {
+              await manager.deleteCookie(
+                url: WebUri(url),
+                name: c.name,
+                path: c.path ?? '/',
+                domain: domain,
+              );
+            } catch (e) {
+              debugPrint('deleteCookie ${c.name} @$domain failed: $e');
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('clearCookiesForUrls($url) failed: $e');
+      }
+    }
+  }
+
   /// Windows：`Network.setCookie` 逐条写（含 HttpOnly），同样只写父域。
   Future<void> _writeCookiesViaCdp(
       InAppWebViewController c, String url, String cookie) async {

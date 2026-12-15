@@ -93,6 +93,21 @@ flutter test
 node tool/smoke_bridge.js   # 注入脚本冒烟（不需要 Flutter）
 ```
 
+## GitHub Actions 打包
+
+仓库内置 `.github/workflows/release.yml`，在 Actions 页手动触发（Run workflow）：
+
+| 输入 | 说明 |
+| --- | --- |
+| `tag` | 发布 tag（如 `v1.0.0`）。有值 → 构建后发布到该 tag 的 GitHub Release；留空 → 仅测试打包，产物在本次运行页面下载 |
+| `build_android` | 构建 Android APK（按 ABI 拆分：arm64-v8a / armeabi-v7a / x86_64） |
+| `build_windows` | 构建 Windows 便携版 zip |
+
+- 版本号：版本名取 `tag`（去掉 `v` 前缀；留空则读 `pubspec.yaml` 的 `version`）并追加 9 位 commit hash（如 `1.0.0-a1b2c3d4e`）；build 号为 git 提交总数。
+- 产物：`study_app_android_<版本>_<abi>.apk`、`study_app_windows_<版本>_x64_portable.zip`；每次运行的 Job Summary/日志会列出文件大小与 SHA256。
+- Android 正式签名（可选，仅 `tag` 非空时尝试）：在仓库 Secrets 配置 `SIGN_KEYSTORE_BASE64`（keystore 文件 base64）、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`。未配置时回退 debug 签名（不同次构建证书不同，不能互相覆盖安装）。
+- 本地需要正式签名时：把 keystore 放到 `android/app/key.jks`，并写 `android/key.properties`（`storeFile=key.jks`、`storePassword`、`keyAlias`、`keyPassword` 四项）；这两个文件已被 `.gitignore` 忽略。
+
 ## 调试
 
 - debug 构建会在 VM Service 中注册 `ext.cxapp.*` 控制面扩展（切 tab / 开页面 / 读状态 / 改设置），release 下为空操作。
@@ -110,7 +125,7 @@ node tool/smoke_bridge.js   # 注入脚本冒烟（不需要 Flutter）
 ## 已知限制
 
 - UA 尾部标记必须由算法生成（`core/ua/ua_algorithm.dart`），不要手写；
-- Windows 端 `CookieManager` 读写不稳定，cookie 一律走 WebView 宿主钩子（`Account.cookieReader/Writer/Clearer`）；
+- Windows 端 `CookieManager` 读写不稳定，cookie 一律走 WebView 宿主（存活宿主登记见 `web/active_web_hosts.dart`，按 host 的读写/清理由 `web/web_cookie_sync.dart` 统一处理）；
 - 官方部分容器用腾讯 X5 内核，本宿主用系统 WebView，深度内核指纹可能露；
 - 服务端侧（抓拍 / 人脸 / 心跳 / 交卷落库）不受宿主控制。
 

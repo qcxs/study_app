@@ -41,11 +41,16 @@ abstract class WebHost {
 
   Future<void> setCookie(String url, String cookie);
 
-  /// 清空本 WebView 的全部 cookie（「退出登录」用）。
+  /// 清空本 WebView 的全部 cookie（登录页必须无状态的场景用）。
   ///
   /// Windows 走 CDP `Network.clearBrowserCookies`（CookieManager 那套会崩），
   /// Android/iOS 走 `CookieManager.deleteAllCookies`。
   Future<void> clearCookies();
+
+  /// 只清 [urls] 适用的 cookie（换账号 / 清理重复项时用），尽量不动其它站点。
+  ///
+  /// 实现应"尽力而为、不抛异常"：这是注入前的清理步骤，失败只记日志。
+  Future<void> clearCookiesForUrls(Iterable<String> urls);
 
   /// 读某个 URL 下的 cookie（**含 HttpOnly**）。
   ///
