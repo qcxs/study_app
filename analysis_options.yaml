@@ -1,0 +1,38 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  # third_party 是外部 fork（flutter_inappwebview_windows），不参与本项目的 lint/analyze
+  exclude:
+    - third_party/**
+# This file configures the analyzer, which statically analyzes Dart code to
+# check for errors, warnings, and lints.
+#
+# The issues identified by the analyzer are surfaced in the UI of Dart-enabled
+# IDEs (https://dart.dev/tools#ides-and-editors). The analyzer can also be
+# invoked from the command line by running `flutter analyze`.
+
+# The following line activates a set of recommended lints for Flutter apps,
+# packages, and plugins designed to encourage good coding practices.
+
+linter:
+  # The lint rules applied to this project can be customized in the
+  # section below to disable rules from the `package:flutter_lints/flutter.yaml`
+  # included above or to enable additional rules. A list of all available lints
+  # and their documentation is published at https://dart.dev/lints.
+  #
+  # Instead of disabling a lint rule for the entire project in the
+  # section below, it can also be suppressed for a single line of code
+  # or a specific dart file by using the `// ignore: name_of_lint` and
+  # `// ignore_for_file: name_of_lint` syntax on the line or in the file
+  # producing the lint.
+  rules:
+    # 项目规范：一律用 package: 绝对导入（重构/移动文件时不需要改 import）。
+    always_use_package_imports: true
+    # 单引号统一（与现有代码一致）。
+    prefer_single_quotes: true
+    # 参数类型明确，便于后续拆分模块。
+    always_declare_return_types: true
+    # avoid_print: false  # Uncomment to disable the `avoid_print` rule
+
+# Additional information about this file can be found at
+# https://dart.dev/guides/language/analysis-options
