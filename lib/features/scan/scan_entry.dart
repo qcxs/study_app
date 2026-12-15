@@ -14,7 +14,9 @@ import 'package:study_app/features/scan/scan_page.dart';
 /// 签到页自己的扫一扫仍走 `showSignScanCodeDialog`（那边要回填给页面）。
 Future<void> openQuickScan(BuildContext context) async {
   final String? raw = await Navigator.of(context).push<String>(
-    MaterialPageRoute<String>(builder: (_) => const ScanPage(title: '扫一扫')),
+    MaterialPageRoute<String>(
+      builder: (_) => const ScanPage(title: '扫一扫', allowManualUrl: true),
+    ),
   );
   final String text = (raw ?? '').trim();
   if (text.isEmpty || !context.mounted) return;

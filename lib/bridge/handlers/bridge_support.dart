@@ -3,7 +3,13 @@ import 'dart:convert';
 import 'package:study_app/core/auth/account.dart';
 import 'package:study_app/core/model/user_profile.dart';
 
+/// 宿主会主动应答的 `CLIENT_*` 通知名（设置页展示 + 单测校验）。
+///
+/// **必须与 `notification_handlers.dart` 的 `clientNotificationHandlers` 一致**
+/// （`test/bridge/bridge_handlers_test.dart` 会比对这个集合，漂了就会红）。
+/// 官方同一份清单是 `ProtocolTable_Impl` 的 349 条；这里是"我们已实现"的子集。
 const List<String> kHandledNotifications = <String>[
+  'CLIENT_LOGIN',
   'CLIENT_LOGIN_STATUS',
   'CLIENT_THIRD_LOGIN',
   'CLIENT_FORM_SIGN',
@@ -12,6 +18,8 @@ const List<String> kHandledNotifications = <String>[
   'CLIENT_WEB_EXTRAINFO',
   'CLIENT_USER_INFO',
   'CLIENT_GET_USER_INFO',
+  'CLIENT_GET_USERINFO',
+  'CLIENT_GET_LAST_USER_LOGINRES',
   'CLIENT_SET_CLIPBOARD',
   'CLIENT_COPY_TEXT',
   'CLIENT_QRCODE_SCAN',
@@ -23,6 +31,45 @@ const List<String> kHandledNotifications = <String>[
   'CLIENT_DISPLAY_MESSAGE',
   'CLIENT_USER_LOCATION',
   'CLIENT_FACE_RECOGNITION_BLINK',
+  'CLIENT_LIMIT_KEYBOARD',
+  'CLIENT_SCREEN_MONITOR_STATUS',
+  'CLIENT_DEVICE_FLAG',
+  'CLIENT_OPEN_CHAPTER_VIDEO',
+  'CLIENT_CHOOSE_IMAGE',
+  // 退出 / 导航 / 账号
+  'CLIENT_EXIT_WEBAPP',
+  'CLIENT_EXIT_ALL',
+  'CLIENT_SWIPE_EXIT',
+  'CLIENT_BACK_HOME',
+  'CLIENT_GOTO_HOME_TAB',
+  'CLIENT_LOGOUT',
+  'CLIENT_OPEN_LOG_LIST',
+  'LOCATION_INFO',
+  // 能力探测 / 状态（桌面壳如实应答）
+  'CLIENT_STATUS_BAR_HEIGHT',
+  'CLIENT_DEVICE_ID',
+  'DEVICE_ONLY_ID_ENC',
+  'CLIENT_FORCE_ORIENTATION',
+  'CLIENT_SHOW_KEYBOARD',
+  'CLIENT_SHOW_CUSTOM_KEYBOARD',
+  'CLIENT_ANDROID_INPUT_MODE',
+  'CLIENT_VOLUME_CONTROL',
+  'CLIENT_REFRESH_STATUS',
+  'CLIENT_REFRESH_CERTIFY_STATUS',
+  'CLIENT_SETTING_CONFIG',
+  'CLIENT_SAFE_FLAGS',
+  'CLIENT_ABANDON_FLAG',
+  'CLIENT_CLOSE_KETANGFEEDBACK',
+  'SET_FAST_PUNCH_ENABLED',
+  'CLIENT_ANDROID_BACK_INTERCEPT',
+  'CLIENT_ACCESSIBILITY_STATUS',
+  'CLIENT_SHAKE_STATUS',
+  'CLIENT_HYPHENATE_STATUS',
+  'FAST_PUNCH_STATUS',
+  'CLIENT_NETWORK_STATUS',
+  'CLIENT_APP_CONFIG',
+  'CLIENT_WEB_PPTLIFECYCLE_STATUS',
+  'CLIENT_EVERISK_INFO_CHECK',
 ];
 
 /// 已确认/常用的桥方法静态应答。

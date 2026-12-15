@@ -47,6 +47,9 @@ class BridgeContext {
     required this.openUrl,
     required this.exitHost,
     this.openPage,
+    this.goHome,
+    this.openLog,
+    this.confirmAction,
     this.onNotification,
     this.onLoginComplete,
     this.onSegmentControl,
@@ -60,13 +63,27 @@ class BridgeContext {
   final BridgeLog log;
   final void Function(String text) toast;
   final void Function(String url) openUrl;
-  final void Function() exitHost;
+  /// 页面要求关闭本容器（`CLIENT_EXIT_LEVEL` / `host.exit`）。
+  ///
+  /// [message] 是页面带的原因（可能为空），宿主会先做二次确认再关，
+  /// 不再"静默退出"（考试页在锁考/停考时正是走这条）。
+  final void Function(String message) exitHost;
+
+  /// 需要用户确认的破坏性动作（退出登录等）：返回 false 表示用户取消。
+  final Future<bool> Function(String title, String message)? confirmAction;
 
   /// 页面要**新开一个宿主页面**（`target=_blank` / `window.open` 被注入脚本拦住后走这里）。
   ///
   /// 与 [openUrl] 的区别：`openUrl` 是当前视图原地跳转；这里是压一个新的
   /// `WebConsolePage`（独立 WebView + 独立历史），感官上仍在 App 内。
   final void Function(String url, String title)? openPage;
+
+  /// 页面要求回首页（`CLIENT_BACK_HOME` / `CLIENT_GOTO_HOME_TAB`）：
+  /// 关掉所有网页容器回到根页面（官方是 `HubFragment.onBackPressed()`）。
+  final void Function()? goHome;
+
+  /// 页面要求「看日志」（`CLIENT_OPEN_LOG_LIST`）：打开控制台日志面板。
+  final void Function()? openLog;
 
   /// `CLIENT_*` 通知的旁路回调（页面自己处理，例：章节页接 CLIENT_OPEN_CHAPTER_VIDEO）。
   final void Function(String name, Map<String, Object?> payload)? onNotification;

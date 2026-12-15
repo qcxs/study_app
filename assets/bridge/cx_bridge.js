@@ -400,21 +400,9 @@
   CxJSBridge.prototype.bind = function (name, callback) {
     if (!this.callbackDict[name]) this.callbackDict[name] = [];
     this.callbackDict[name].push(callback);
-
-    // 登录确认页（passport2/toauthlogin）点了「登录」才 bind CLIENT_LOGIN_STATUS，
-    // 然后等 native 推送 {status:1} 才去 POST /authlogin。
-    // 官方 App 的 native 会主动推一次；这里就是那一刻：
-    //   * assumeLoggedIn=true  → 推 {status:1}，页面立刻完成授权；
-    //   * assumeLoggedIn=false → 推 {status:0}，页面提示未登录（保持真实语义）。
-    if (name === 'CLIENT_LOGIN_STATUS') {
-      var cfg = {};
-      try { cfg = window.__CX_SHELL_CONFIG__ || {}; } catch (e) { cfg = {}; }
-      var status = (cfg.assumeLoggedIn === false) ? 0 : 1;
-      var self = this;
-      setTimeout(function () {
-        try { self.trigger('CLIENT_LOGIN_STATUS', { status: status }); } catch (e) { /* ignore */ }
-      }, 60);
-    }
+    // 这里**故意不做**「native 主动推」的特判（以前 CLIENT_LOGIN_STATUS 在这里补推 status）。
+    // 原因有两条：页面自带的 CXJSBridge.js 会顶掉这个桥，bind 会落在页面桥上；
+    // 而回包现在统一由 Dart 的协议表给（notification_handlers.dart），两边都推就是双 trigger。
   };
 
   CxJSBridge.prototype.unbind = function (name, callback) {
@@ -466,35 +454,14 @@
     } catch (e) { /* ignore */ }
   }
 
-  // 官方 native 对某些 CLIENT_* 的应答语义：
-  //   CLIENT_FORM_SIGN          → 算 paramToken/signToken 并回调 window[funckey]
-  //   CLIENT_LIMIT_KEYBOARD     → 切换「学习通输入法」后回 {result:1}
-  //                                （页面据此置 customInputMethodStatus=true，否则永远提示
-  //                                 「考试需选择使用学习通输入法」）
-  //   CLIENT_SCREEN_MONITOR_STATUS → 屏幕共享状态，回 {result:1,status:1} 免得卡「请开启屏幕录制」
+  // 页面 → native 的请求里，只有两类留在 JS 侧**就地完成**：
+  //   1) CLIENT_FORM_SIGN     —— 签名算法在 JS（cxWebRequestSign），算完直接回调 window[funckey]；
+  //   2) CLIENT_CHOOSE_IMAGE  —— 要等宿主异步选图/上传，回推走 'CLIENT_CHOOSE_IMAGE_RESULT'。
+  // 其余（CLIENT_DEVICE_FLAG / CLIENT_GET_USERINFO / CLIENT_LIMIT_KEYBOARD /
+  // CLIENT_SCREEN_MONITOR_STATUS …）一律交给 Dart 的协议表回包（notification_handlers.dart）：
+  // 两边都回就是双 trigger —— 同一事件页面收到两份 payload，行为随谁先到而漂。
   function cxHandleNativeRequest(name, userInfo) {
     var n = String(name);
-    var cfg = {};
-    try { cfg = window.__CX_SHELL_CONFIG__ || {}; } catch (e) { cfg = {}; }
-    // 页面 `_jsBridgeReady()` 里 postNotification('CLIENT_DEVICE_FLAG') 后会 bind 同名事件等回包。
-    // 官方 native 回 {flagInfo:<deviceCode>}；这里直接读注入的账号级设备码
-    // （见 core/sign_device_code.dart，按账号持久化）。
-    if (n === 'CLIENT_DEVICE_FLAG') {
-      setTimeout(function () {
-        cxReplyToPage(n, { flagInfo: String(cfg.deviceCode || '') });
-      }, 60);
-      return;
-    }
-    // 签到页用它填姓名与 fid（`getCurrentApplyUserInfo` 读 object.name / object.fid）。
-    if (n === 'CLIENT_GET_USERINFO') {
-      setTimeout(function () {
-        cxReplyToPage(n, {
-          name: String(cfg.signUserName || ''),
-          fid: String(cfg.signFid || '')
-        });
-      }, 60);
-      return;
-    }
     // 拍照签到：页面不能直接传 pan-yz（跨域），交给 Dart 侧用本地照片上传，
     // 再把整串 photoResult 回推给页面（files + signConfig）。
     if (n === 'CLIENT_CHOOSE_IMAGE') {
@@ -517,15 +484,6 @@
       try { cxHandleFormSign(userInfo); } catch (e) { /* cxHandleFormSign 内部已有兜底 */ }
       return;
     }
-    if (n === 'CLIENT_LIMIT_KEYBOARD') {
-      // 页面是「先 bind 再 post」，监听器此时已就绪 → 同步回。
-      cxReplyToPage(n, { result: 1 });
-      return;
-    }
-    if (n === 'CLIENT_SCREEN_MONITOR_STATUS') {
-      setTimeout(function () { cxReplyToPage(n, { result: 1, status: 1 }); }, 60);
-      return;
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -543,9 +501,19 @@
       configurable: true,
       get: function () { return __cxJsBridge; },
       set: function (v) {
-        if (v && typeof v.postNotification === 'function') {
-          __cxJsBridge = v;
-        }
+        if (!v || typeof v.postNotification !== 'function') return;
+        __cxJsBridge = v;
+        // 页面桥「刚接管」的这一瞬间就把它切到 android 分支：
+        // 否则它会先按 ios 走 `jsbridge://PostNotificationWithId-N` 伪 iframe，
+        // 被 WebView2 直接拦掉（控制台 "Not allowed to launch…"），那一条通知就丢了。
+        try {
+          if (typeof v.setDevice === 'function' && v.device !== 'android') {
+            v.setDevice('android');
+            try { PATCHED.bridgeDevice = 'android'; } catch (e1) { /* ignore */ }
+          }
+        } catch (e1) { /* ignore */ }
+        // 页面桥的 `_jsBridgeReady` 可能在 jQuery 未就绪时抛过，这里再补一次（内部有去重）。
+        try { forceAndroidDevice(); } catch (e2) { /* ignore */ }
       }
     });
   } catch (e) {

@@ -62,8 +62,8 @@ class BridgeGroup extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              '其余通知只记日志并回 {accepted:true}（页面靠 trigger 拿数据，不阻塞）。'
-              'user.info 现在会按实际 cookie 回答 uid/name，不再固定「未登录」。',
+              '未登记的通知按官方语义回 {protocolUnavailable:1}（页面自己降级），'
+              '只做本地动作的协议不回包。user.info 按实际 cookie 回答 uid/name。',
               style: TextStyle(
                 fontSize: 11,
                 height: 1.45,

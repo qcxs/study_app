@@ -11,11 +11,17 @@ class WebHistoryEntry {
     required this.url,
     required this.title,
     required this.visitedAt,
+    this.surface = '',
   });
 
   final String url;
   final String title;
   final DateTime visitedAt;
+
+  /// 这一页打开时用的端：`mobile`（手机 App UA）/ `pc` / 空（老数据，未知）。
+  ///
+  /// 只记端不记整条 UA：同一端里换机型/版本属于用户设置，重开时跟当前设置走即可。
+  final String surface;
 
   /// 列表里显示的标题：页面标题优先，没有就用域名。
   String get displayTitle {
@@ -42,6 +48,7 @@ class WebHistoryEntry {
         'url': url,
         'title': title,
         'at': visitedAt.toIso8601String(),
+        if (surface.isNotEmpty) 'surface': surface,
       };
 
   static WebHistoryEntry? fromJson(Object? json) {
@@ -58,6 +65,7 @@ class WebHistoryEntry {
       url: url,
       title: (json['title'] as String?) ?? '',
       visitedAt: at,
+      surface: (json['surface'] as String?) ?? '',
     );
   }
 }
@@ -162,7 +170,11 @@ class WebHistory {
   }
 
   /// 记一条；**同一个页面（忽略时间戳等易变参数）只留最新的一条**。
-  static Future<void> record({required String url, String title = ''}) async {
+  static Future<void> record({
+    required String url,
+    String title = '',
+    String surface = '',
+  }) async {
     final String clean = url.trim();
     if (!isRecordable(clean)) return;
     final String key = dedupeKey(clean);
@@ -171,7 +183,12 @@ class WebHistory {
         .toList();
     list.insert(
       0,
-      WebHistoryEntry(url: clean, title: title.trim(), visitedAt: DateTime.now()),
+      WebHistoryEntry(
+        url: clean,
+        title: title.trim(),
+        visitedAt: DateTime.now(),
+        surface: surface,
+      ),
     );
     await _save(list.take(maxEntries).toList());
   }

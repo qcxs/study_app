@@ -158,6 +158,9 @@ class WebConsoleState extends State<WebConsolePage> {
   String _lastSelfTest = '';
   Map<String, Object?> _selfTest = <String, Object?>{};
 
+  /// 页面已经要求退出一层（`CLIENT_EXIT_LEVEL`）：防止连发时把上一层的页面也 pop 掉。
+  bool _exiting = false;
+
   /// 本页实际 UA（**打开时定一次**，不随设置热切换）。
   late String _ua;
 
@@ -227,7 +230,10 @@ class WebConsoleState extends State<WebConsolePage> {
       toast: _toast,
       openUrl: _openUrlFromPage,
       openPage: _openInNewPage,
-      exitHost: () => _log.add(LogKind.warn, 'host.exit', '网页请求退出宿主（已忽略）'),
+      goHome: _goHome,
+      openLog: _openLog,
+      confirmAction: _confirmAction,
+      exitHost: _exitHost,
       onNotification: widget.onNotification,
       onLoginComplete: widget.popOnThirdLogin ? _completeThirdLogin : null,
       onSegmentControl: _applySegmentControl,
@@ -483,6 +489,74 @@ class WebConsoleState extends State<WebConsolePage> {
     if (nav.canPop()) nav.pop(true);
   }
 
+  /// 页面要求「退出一层容器」（`CLIENT_EXIT_LEVEL` / `host.exit`）。
+  ///
+  /// 两条硬约束：
+  ///   1. **不静默关闭**：先弹确认框（把页面给的 message 显示出来），用户确认才关 ——
+  ///      考试页在锁考 / 停考 / 多端登录时正是发这条，静默关会让人以为"过完验证码就退出"；
+  ///   2. **关的是自己**：官方页面存在「先 `CLIENT_OPEN_URL` 开新页（申诉/终端解锁），
+  ///      500ms 后再关旧页」的用法，直接 `pop()` 会关掉栈顶的新页。
+  Future<void> _exitHost(String message) async {
+    if (!mounted || _exiting) return;
+    _exiting = true;
+    final String reason = message.trim();
+    final bool ok = await _confirmAction(
+      '退出当前页面？',
+      reason.isEmpty ? '网页请求关闭当前页面。' : '网页请求关闭当前页面：\n$reason',
+    );
+    if (!mounted) return;
+    if (!ok) {
+      _exiting = false;
+      _log.add(LogKind.info, 'host.exit', '用户取消退出');
+      return;
+    }
+    final NavigatorState nav = Navigator.of(context);
+    final ModalRoute<dynamic>? route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      _log.add(LogKind.warn, 'host.exit', '网页请求退出宿主 → 只关闭本页（上面还有新页）');
+      nav.removeRoute(route);
+      return;
+    }
+    if (!nav.canPop()) {
+      _exiting = false;
+      _log.add(LogKind.warn, 'host.exit', '网页请求退出宿主（已忽略：本页在最底层）');
+      return;
+    }
+    _log.add(LogKind.warn, 'host.exit', '网页请求退出宿主 → 关闭本页');
+    nav.maybePop();
+  }
+
+  /// 破坏性动作的二次确认（退出页面 / 退出登录）。
+  Future<bool> _confirmAction(String title, String message) async {
+    if (!mounted) return false;
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  /// 页面要求回首页（`CLIENT_BACK_HOME` / `CLIENT_GOTO_HOME_TAB`）：
+  /// 把所有压在上面的网页容器关掉，回到 App 根页面。
+  void _goHome() {
+    if (!mounted) return;
+    _log.add(LogKind.info, 'host.goHome', '网页请求回首页');
+    Navigator.of(context).popUntil((Route<dynamic> route) => route.isFirst);
+  }
+
   /// 设置变化：**只同步用户脚本**。
   ///
   /// UA 不热切换 —— UA 与链接是一对，单独换 UA 会拿到错端的页面。
@@ -631,10 +705,15 @@ class WebConsoleState extends State<WebConsolePage> {
   }
 
   /// 记一条浏览历史。只在 http/https 记；同一个 URL 去重（再访只更新时间/标题）。
+  ///
+  /// 同时记下「这一页是用哪一端打开的」：移动端 App UA 里带 `com.chaoxing.mobile/ChaoXingStudy`，
+  /// 其它算 PC 端。历史重开时优先按这个端取 UA（跨端重开同一地址会拿到错端的页面）。
   Future<void> _recordHistory() async {
     final String url = _currentUrl;
     if (!WebHistory.isRecordable(url)) return;
-    await WebHistory.record(url: url, title: _pageTitle);
+    final String surface =
+        _ua.contains('com.chaoxing.mobile/ChaoXingStudy') ? 'mobile' : 'pc';
+    await WebHistory.record(url: url, title: _pageTitle, surface: surface);
   }
 
   // 滚轮/触摸由 flutter_inappwebview 的 platform view 直接转发给 WebView2。
