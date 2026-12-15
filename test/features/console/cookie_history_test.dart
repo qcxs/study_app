@@ -67,7 +67,7 @@ void main() {
       Account.cookieClearer = null;
     });
 
-    test('写进每一个会话域，并回读 uid', () async {
+    test('只写一份（父域落盘，不再按 5 个域各写一遍），并回读 uid', () async {
       final List<String> written = <String>[];
       Account.cookieWriter = (String url, String cookie) async {
         written.add('$url|$cookie');
@@ -78,8 +78,11 @@ void main() {
       expect(n, 2);
       expect(Account.instance.uid, '900000001');
       expect(Account.instance.loggedIn, isTrue);
-      expect(written.length, Account.cookieUrls.length);
-      expect(written.every((String s) => s.endsWith('_uid=900000001; vc3=abc')), isTrue);
+      expect(written.length, 1, reason: '宿主会按父域写，一份就够');
+      expect(
+        written.single,
+        '${Account.cookieUrls.first}|_uid=900000001; vc3=abc',
+      );
     });
 
     test('再注一次：同名覆盖，其余保留', () async {

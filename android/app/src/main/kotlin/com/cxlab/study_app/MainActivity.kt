@@ -19,7 +19,8 @@ import io.flutter.plugin.common.MethodChannel
  *
  * 通道：`cx/native`
  *   cookieGet(url)              -> String  (可能为空)
- *   cookieSet(url, v)           -> Boolean
+ *   cookieSet(url, v, domain?)  -> Boolean (domain 非空时按父域写入)
+ *   cookieClear(urls, domain?)  -> Boolean (按 URL 清适用 cookie)
  *   cookieFlush()               -> Boolean
  *   filesDir()                  -> String  (App 私有目录，用来放 session.json)
  *   requestCameraPermission()   -> Boolean (是否已授权；未授权时弹系统对话框)
@@ -42,12 +43,39 @@ class MainActivity : FlutterActivity() {
                         "cookieSet" -> {
                             val url = call.argument<String>("url") ?: ""
                             val value = call.argument<String>("value") ?: ""
+                            val domain = call.argument<String>("domain") ?: ""
                             val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(true)
                             for (part in value.split(";")) {
                                 val p = part.trim()
                                 if (p.isEmpty() || !p.contains("=")) continue
-                                cm.setCookie(url, p)
+                                val cookie = if (domain.isEmpty()) {
+                                    p
+                                } else {
+                                    "$p; Path=/; Domain=$domain"
+                                }
+                                cm.setCookie(url, cookie)
+                            }
+                            cm.flush()
+                            result.success(true)
+                        }
+                        "cookieClear" -> {
+                            val urls = call.argument<List<String>>("urls") ?: emptyList()
+                            val domain = call.argument<String>("domain") ?: ""
+                            val cm = CookieManager.getInstance()
+                            for (url in urls) {
+                                val raw = cm.getCookie(url) ?: continue
+                                val names = raw.split(";")
+                                    .map { it.substringBefore("=").trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .distinct()
+                                for (name in names) {
+                                    // host-only 与父域两种形态都过期掉
+                                    cm.setCookie(url, "$name=; Path=/; Max-Age=0")
+                                    if (domain.isNotEmpty()) {
+                                        cm.setCookie(url, "$name=; Path=/; Domain=$domain; Max-Age=0")
+                                    }
+                                }
                             }
                             cm.flush()
                             result.success(true)

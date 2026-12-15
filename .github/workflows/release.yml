@@ -1,0 +1,268 @@
+name: Release
+
+# 手动触发打包。只需填一个 `tag`（如 v1.0.0）：
+#   有值 → 构建后发布到该 tag 的 GitHub Release
+#   留空 → 仅测试打包（不发 Release），产物在 Actions 页面下载
+#
+# 版本号规则：
+#   - 版本名：tag 输入去掉 v 前缀（留空则读 pubspec.yaml 的 version 行），
+#     再追加 9 位 commit hash（如 1.0.0-a1b2c3d4e）
+#   - build 号：git 提交总数（单调递增）
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布 tag（如 v1.0.0）；留空 → 仅测试打包（不发 Release）'
+        required: false
+        default: ''
+        type: string
+      build_android:
+        description: '构建 Android APK（arm64-v8a / armeabi-v7a / x86_64）'
+        required: false
+        default: true
+        type: boolean
+      build_windows:
+        description: '构建 Windows 便携版（zip）'
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  android:
+    name: Android APK
+    if: ${{ github.event.inputs.build_android == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 迁出代码
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: 安装 JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: 安装 Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.44.2'
+          cache: true
+
+      - name: 生成版本信息
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="$(printf '%s' "${INPUT_TAG:-}" | tr -d '[:space:]')"
+          if [ -n "$TAG" ]; then
+            VER="${TAG#v}"
+            if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::版本名格式不合法（应为 x.y.z 或 x.y.z-后缀）：$VER"
+              exit 1
+            fi
+          else
+            VER=$(sed -nE 's/^[[:space:]]*version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?).*/\1/p' pubspec.yaml | head -n 1)
+            if [ -z "$VER" ]; then
+              echo "::error::pubspec.yaml 中未找到 version 行"
+              exit 1
+            fi
+          fi
+          HASH="$(git rev-parse HEAD | cut -c1-9)"
+          BUILD_NUMBER="$(git rev-list --count HEAD)"
+          FULL="${VER}-${HASH}"
+          {
+            echo "APP_VERSION=${FULL}"
+            echo "APP_VERSION_NAME=${FULL}"
+            echo "APP_VERSION_CODE=${BUILD_NUMBER}"
+          } >> "$GITHUB_ENV"
+          echo "版本：${FULL}（构建号 ${BUILD_NUMBER}）"
+
+      - name: 写入签名（仅正式 Release；未配置 Secrets 时回退 debug 签名）
+        if: ${{ github.event.inputs.tag != '' }}
+        shell: bash
+        env:
+          SIGN_KEYSTORE_BASE64: ${{ secrets.SIGN_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SIGN_KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "::warning::未配置签名 Secrets（SIGN_KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD），回退 debug 签名"
+            exit 0
+          fi
+          mkdir -p android/app
+          printf '%s' "$SIGN_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > android/app/key.jks
+          printf 'storeFile=key.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
+          echo "已写入 key.properties（正式签名）"
+
+      - name: 构建 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter build apk --release --split-per-abi \
+            --build-name="${APP_VERSION_NAME}" \
+            --build-number="${APP_VERSION_CODE}"
+
+      - name: 重命名
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in build/app/outputs/flutter-apk/app-*-release.apk; do
+            abi=$(echo "$file" | sed -E 's|.*app-(.*)-release\.apk|\1|')
+            mv "$file" "study_app_android_${APP_VERSION}_${abi}.apk"
+          done
+          ls -l study_app_android_*.apk
+
+      - name: 输出产物摘要与 Hash（溯源）
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## 产物溯源摘要：Android APK"
+            echo
+            echo "- 版本：\`${APP_VERSION}\`"
+            echo "- 构建号：\`${APP_VERSION_CODE}\`"
+            echo "- commit：\`${GITHUB_SHA}\`"
+            echo
+            echo "| 文件 | 大小（字节） | SHA256 |"
+            echo "| --- | --- | --- |"
+            for f in study_app_android_*.apk; do
+              echo "| $f | $(stat -c %s "$f") | $(sha256sum "$f" | cut -d' ' -f1) |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          sha256sum study_app_android_*.apk
+
+      - name: 发布到 GitHub Release
+        if: ${{ github.event.inputs.tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag }}
+          name: ${{ github.event.inputs.tag }}
+          files: study_app_android_*.apk
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: Android-APK
+          path: study_app_android_*.apk
+
+  windows:
+    name: Windows 便携版
+    if: ${{ github.event.inputs.build_windows == 'true' }}
+    # 工具链对齐：插件 flutter_inappwebview 6.x 官方支持基线为 VS2022（MSVC 14.4x）；
+    # windows-2022 镜像 = VS2022 + SDK 10.0.22621，不要用 windows-latest（已切到 VS2026）。
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - name: 迁出代码
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      # Windows 镜像的 Git for Windows 不再自带 unzip，而 flutter-action 用它解压 SDK
+      # （缓存未命中时以 127 失败）；缓存命中时无影响。
+      - name: 补装 unzip（Windows 镜像已移除）
+        run: choco install unzip --no-progress -y
+
+      - name: 安装 Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.44.2'
+          cache: true
+
+      - name: 生成版本信息
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "$env:INPUT_TAG".Trim()
+          $ver = ''
+          if ($tag -ne '') {
+            $ver = $tag
+            if ($ver.StartsWith('v')) { $ver = $ver.Substring(1) }
+            if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
+              throw "版本名格式不合法（应为 x.y.z 或 x.y.z-后缀）：$ver"
+            }
+          } else {
+            foreach ($line in (Get-Content -Path 'pubspec.yaml' -Encoding UTF8)) {
+              if ($line -match '^\s*version:\s*([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)') {
+                $ver = $Matches[1]
+                break
+              }
+            }
+            if ($ver -eq '') { throw 'pubspec.yaml 中未找到 version 行' }
+          }
+          $hash = (git rev-parse HEAD).Trim().Substring(0, 9)
+          $buildNumber = [int](git rev-list --count HEAD)
+          $full = "$ver-$hash"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $lines = "APP_VERSION=$full`nAPP_VERSION_NAME=$full`nAPP_VERSION_CODE=$buildNumber`n"
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, $lines, $utf8NoBom)
+          Write-Host "版本：$full（构建号 $buildNumber）"
+
+      - name: 构建 Windows Release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          flutter build windows --release `
+            --build-name=$env:APP_VERSION_NAME `
+            --build-number=$env:APP_VERSION_CODE
+
+      - name: 打包便携版
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Compress-Archive -Path build\windows\x64\runner\Release\* `
+            -DestinationPath "study_app_windows_${env:APP_VERSION}_x64_portable.zip"
+          Get-ChildItem study_app_windows_*.zip | Format-Table Name, Length
+
+      - name: 输出产物摘要与 Hash（溯源）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem study_app_windows_*.zip -File
+          if ($files.Count -eq 0) { throw '未找到 Windows 构建产物' }
+          $rows = @()
+          foreach ($f in $files) {
+            $sha = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash
+            Write-Host "  $($f.Name)  $($f.Length) 字节  SHA256=$sha"
+            $rows += [pscustomobject]@{ Name = $f.Name; Bytes = $f.Length; Sha = $sha }
+          }
+          $md = New-Object System.Text.StringBuilder
+          [void]$md.AppendLine('## 产物溯源摘要：Windows 便携版')
+          [void]$md.AppendLine()
+          [void]$md.AppendLine("- 版本：``$env:APP_VERSION``")
+          [void]$md.AppendLine("- 构建号：``$env:APP_VERSION_CODE``")
+          [void]$md.AppendLine("- commit：``$env:GITHUB_SHA``")
+          [void]$md.AppendLine()
+          [void]$md.AppendLine('| 文件 | 大小（字节） | SHA256 |')
+          [void]$md.AppendLine('| --- | --- | --- |')
+          foreach ($r in $rows) { [void]$md.AppendLine("| $($r.Name) | $($r.Bytes) | $($r.Sha) |") }
+          [System.IO.File]::AppendAllText(
+            $env:GITHUB_STEP_SUMMARY, $md.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+
+      - name: 发布到 GitHub Release
+        if: ${{ github.event.inputs.tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag }}
+          name: ${{ github.event.inputs.tag }}
+          files: study_app_windows_*.zip
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: Windows-x64
+          path: study_app_windows_*.zip

@@ -9,6 +9,8 @@ import 'package:study_app/core/settings/app_settings.dart';
 import 'package:study_app/core/settings/app_store.dart';
 import 'package:study_app/core/platform/native_channel.dart';
 import 'package:study_app/core/sign/sign_device_code.dart';
+import 'package:study_app/web/active_web_hosts.dart';
+import 'package:study_app/web/web_host.dart';
 
 /// 「Cookie 登录」的结果：是否成功、识别出的 uid、是否新增账号。
 class CookieLoginResult {
@@ -125,8 +127,13 @@ class Account extends ChangeNotifier {
         if (obj is List) {
           for (final Object? item in obj) {
             if (item is! Map) continue;
-            final AccountEntry e = AccountEntry.fromJson(item);
-            if (e.uid.isNotEmpty) _accounts.add(e);
+            AccountEntry e = AccountEntry.fromJson(item);
+            if (e.uid.isEmpty) continue;
+            // 旧的落盘数据里可能混着重复字段（同名 cookie 被 host-only 与父域
+            // 两份读回），载入时先归一化一次。
+            final String clean = CookieCodec.normalize(e.cookie);
+            if (clean != e.cookie) e = e.copyWith(cookie: clean);
+            _accounts.add(e);
           }
         }
       }
@@ -180,19 +187,26 @@ class Account extends ChangeNotifier {
   // 登录 / 更新
   // ---------------------------------------------------------------------------
 
-  /// 保存当前会话（网页读回 / 自动捕获）。
+  /// 保存当前会话（网页读回 / 自动捕获 / 自动落盘）。
   ///
   /// 有 `_uid` → 按 uid 去重写入账号列表并设为活跃；没有 `_uid` 只更新内存会话。
+  /// 同 uid 时与现有会话**合并**（新值覆盖同名项，其余保留），避免只读到某一个
+  /// 域的 cookie 时把其它域已有的登录字段冲掉。
   /// 返回是否**新增**了账号（同 uid 更新返回 false）。
   Future<bool> save(String cookie) async {
-    final String normalized = cookie.trim();
+    final String normalized = CookieCodec.normalize(cookie);
     if (normalized.isEmpty) return false;
     final String uid = uidFromCookie(normalized);
     if (uid.isEmpty) {
+      if (normalized == _cookie) return false;
       _cookie = normalized;
       return false;
     }
-    return _upsert(uid, normalized, name: _cookieName(normalized));
+    String merged = normalized;
+    if (_cookie.isNotEmpty && uidFromCookie(_cookie) == uid) {
+      merged = CookieCodec.merge(_cookie, normalized);
+    }
+    return _upsert(uid, merged, name: _cookieName(merged));
   }
 
   /// Cookie 登录：用一段外部 cookie **替换**当前会话（不是合并）。
@@ -212,7 +226,8 @@ class Account extends ChangeNotifier {
       );
     }
     await _clearWebCookies();
-    final bool added = await _upsert(uid, raw.trim(), name: _cookieName(raw));
+    final String normalized = CookieCodec.normalize(raw);
+    final bool added = await _upsert(uid, normalized, name: _cookieName(normalized));
     return CookieLoginResult(
       ok: true,
       uid: uid,
@@ -222,6 +237,7 @@ class Account extends ChangeNotifier {
   }
 
   Future<bool> _upsert(String uid, String cookie, {String? name}) async {
+    final String cleanCookie = CookieCodec.normalize(cookie);
     final int idx = _indexOf(uid);
     final int now = DateTime.now().millisecondsSinceEpoch;
     final bool added = idx < 0;
@@ -231,7 +247,7 @@ class Account extends ChangeNotifier {
       _accounts.add(AccountEntry(
         uid: uid,
         name: cleanName,
-        cookie: cookie,
+        cookie: cleanCookie,
         signDeviceCode: SignDeviceCode.random(),
         savedAt: now,
         lastUsedAt: now,
@@ -239,7 +255,7 @@ class Account extends ChangeNotifier {
     } else {
       final AccountEntry old = _accounts[idx];
       _accounts[idx] = old.copyWith(
-        cookie: cookie,
+        cookie: cleanCookie,
         name: cleanName.isNotEmpty ? cleanName : old.name,
         lastUsedAt: now,
         expired: false,
@@ -248,7 +264,7 @@ class Account extends ChangeNotifier {
 
     final bool activeChanged = _activeUid != uid;
     _activeUid = uid;
-    _cookie = cookie;
+    _cookie = cleanCookie;
     if (activeChanged) await _syncSsoToSettings();
     await _persist();
     await _injectAll();
@@ -264,14 +280,13 @@ class Account extends ChangeNotifier {
   Future<int> inject(String raw) async {
     final Map<String, String> incoming = parseCookieHeader(raw);
     if (incoming.isEmpty) return 0;
-    final Map<String, String> merged = <String, String>{
-      ...parseCookieHeader(_cookie),
-      ...incoming,
-    };
     final bool wasLoggedIn = loggedIn;
-    _cookie = merged.entries
-        .map((MapEntry<String, String> e) => '${e.key}=${e.value}')
-        .join('; ');
+    _cookie = CookieCodec.merge(
+      _cookie,
+      incoming.entries
+          .map((MapEntry<String, String> e) => '${e.key}=${e.value}')
+          .join('; '),
+    );
     final int idx = activeIndex;
     if (idx >= 0) {
       _accounts[idx] = _accounts[idx].copyWith(cookie: _cookie);
@@ -503,19 +518,37 @@ class Account extends ChangeNotifier {
 
   String _cookieName(String cookie) => CookieCodec.displayNameOf(cookie);
 
-  /// 按权重把当前会话 cookie 写回各域（同名覆盖）。
+  /// 把当前会话 cookie 写进 WebView（同一份 cookie 只写父域 `.chaoxing.com`）。
+  ///
+  /// 写入顺序：测试/调用方覆盖的 [cookieWriter] → 当前活动网页宿主（跨平台、含
+  /// HttpOnly）→ Android 原生 CookieManager（带 `Domain=.chaoxing.com`）。
+  /// 只写一次：各宿主都会把 cookie 落到父域，所有 `*.chaoxing.com` 子域共享，
+  /// 不再对 5 个域名各写一遍（那是"父域 + host-only 两份同名 cookie"的来源）。
   Future<void> _injectAll() async {
-    if (_cookie.isEmpty) return;
+    final String normalized = CookieCodec.normalize(_cookie);
+    if (normalized.isEmpty) return;
+    final String url = cookieUrls.first;
     final Future<void> Function(String url, String cookie)? writer = cookieWriter;
-    for (final String url in cookieUrls) {
-      // 优先用当前 WebView 宿主（跨平台、含 HttpOnly），没有宿主才退回原生通道。
-      if (writer != null) {
-        await writer(url, _cookie);
-      } else {
-        await NativeChannel.writeCookie(url, _cookie);
-      }
+    if (writer != null) {
+      await writer(url, normalized);
+    } else {
+      await _writeWebCookie(url, normalized);
     }
     await NativeChannel.flush();
+  }
+
+  /// 写进当前活动 WebView（没有页面时退回原生通道）。
+  Future<void> _writeWebCookie(String url, String cookie) async {
+    final WebHost? host = ActiveWebHosts.current;
+    if (host != null) {
+      try {
+        await host.setCookie(url, cookie);
+        return;
+      } catch (e) {
+        debugPrint('Account._writeWebCookie failed: $e');
+      }
+    }
+    await NativeChannel.writeCookie(url, cookie, domain: '.chaoxing.com');
   }
 
   /// 切号时先清旧 cookie 再写新会话，避免两个账号的字段混在一起。
@@ -524,61 +557,89 @@ class Account extends ChangeNotifier {
     await _injectAll();
   }
 
+  /// 清掉超星各域在 WebView 里的 cookie（切号 / 退出 / 重新登录时用）。
+  ///
+  /// 没有活动页面时：Android 走原生 CookieManager 按域名清理（父域与 host-only
+  /// 两种形态都清），Windows 没活动页面则清不到 —— 由下次打开页面时
+  /// 的"身份不一致先清再写"兜底。
   Future<void> _clearWebCookies() async {
     final Future<void> Function()? clearer = cookieClearer;
-    if (clearer == null) {
-      // 没有活动 WebView 时原生通道没有清空能力；后续 _injectAll 会覆盖同名 cookie。
+    if (clearer != null) {
+      try {
+        await clearer();
+      } catch (e) {
+        debugPrint('Account._clearWebCookies failed: $e');
+      }
       return;
     }
-    try {
-      await clearer();
-    } catch (e) {
-      debugPrint('Account._clearWebCookies failed: $e');
+    final WebHost? host = ActiveWebHosts.current;
+    if (host != null) {
+      try {
+        await host.clearCookiesForUrls(CookieCodec.cookieUrls);
+      } catch (e) {
+        debugPrint('Account._clearWebCookies failed: $e');
+      }
+      return;
     }
+    await NativeChannel.clearCookies(CookieCodec.cookieUrls, domain: '.chaoxing.com');
   }
 
-  /// 只读：把当前 WebView 各域的 cookie 合并成一条串，**不保存**。
+  /// 读某个 url 适用的 cookie（含 HttpOnly）：覆盖钩子 → 活动宿主 → 原生通道。
+  static Future<String> readCookiesForUrl(String url) async {
+    final Future<String> Function(String url)? reader = cookieReader;
+    if (reader != null) return reader(url);
+    final WebHost? host = ActiveWebHosts.current;
+    if (host != null) {
+      try {
+        return await host.readCookies(url);
+      } catch (_) {
+        return '';
+      }
+    }
+    return NativeChannel.readCookie(url);
+  }
+
+  /// 只读：把当前 WebView 各域的 cookie 合并成一条串（按名去重），**不保存**。
   ///
   /// [captureFromWebView] 用它；登录页的轮询也用它先判断有没有 `_uid`，
   /// 避免把未登录的临时 cookie 写进会话。
   Future<String> readWebViewCookie() async {
     final Map<String, String> merged = <String, String>{};
-    final Future<String> Function(String url)? reader = cookieReader;
     for (final String url in cookieUrls) {
-      final String c = reader != null
-          ? await reader(url)
-          : await NativeChannel.readCookie(url);
+      final String c = await readCookiesForUrl(url);
       if (c.isEmpty) continue;
       for (final String part in c.split(';')) {
         final String s = part.trim();
         final int eq = s.indexOf('=');
         if (eq <= 0) continue;
-        merged[s.substring(0, eq)] = s.substring(eq + 1);
+        merged[s.substring(0, eq).trim()] = s.substring(eq + 1).trim();
       }
     }
     if (merged.isEmpty) return '';
-    return merged.entries
-        .map((MapEntry<String, String> e) => '${e.key}=${e.value}')
-        .join('; ');
+    return CookieCodec.normalize(
+      merged.entries
+          .map((MapEntry<String, String> e) => '${e.key}=${e.value}')
+          .join('; '),
+    );
   }
 
   /// 从 WebView 的 CookieManager 读回各域 cookie 并合并保存。
   ///
-  /// [cookieReader] 由当前活动网页宿主提供（见 [Account.cookieReader]）：
-  /// Android 走原生 CookieManager，Windows 走 WebView2 的 CDP —— 两者都能读 HttpOnly。
+  /// 默认读当前活动网页宿主：Android 走原生 CookieManager，Windows 走 WebView2
+  /// —— 两者都能读 HttpOnly。
   Future<String> captureFromWebView() async {
     final String cookie = await readWebViewCookie();
     if (cookie.isNotEmpty) await save(cookie);
     return cookie;
   }
 
-  /// 当前活动网页宿主的 cookie 读取器（`WebConsolePage` 在启动时挂上）。
+  /// 测试用 / 调用方覆盖的 cookie 读取器；为 null 时由活动 WebView 宿主提供。
   static Future<String> Function(String url)? cookieReader;
 
-  /// 对应的写入口（注入 cookie 用）。同样是页面级钩子。
+  /// 测试用 / 调用方覆盖的 cookie 写入口；为 null 时由活动 WebView 宿主提供。
   static Future<void> Function(String url, String cookie)? cookieWriter;
 
-  /// 清空 WebView cookie 的钩子（切号 / 退出登录时用）。
+  /// 测试用 / 调用方覆盖的 cookie 清空钩子（只清超星各域）。
   static Future<void> Function()? cookieClearer;
 
   // ---------------------------------------------------------------------------
@@ -586,6 +647,13 @@ class Account extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   Future<void> _persist() async {
+    _cookie = CookieCodec.normalize(_cookie);
+    for (int i = 0; i < _accounts.length; i++) {
+      final String clean = CookieCodec.normalize(_accounts[i].cookie);
+      if (clean != _accounts[i].cookie) {
+        _accounts[i] = _accounts[i].copyWith(cookie: clean);
+      }
+    }
     await AppStore.instance.setAll(<String, Object?>{
       keyList: jsonEncode(_accounts.map((AccountEntry e) => e.toJson()).toList()),
       keyActive: _activeUid.isEmpty ? null : _activeUid,

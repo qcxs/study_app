@@ -79,7 +79,7 @@ void main() {
       await tester.pumpWidget(const MaterialApp(
         home: Scaffold(body: Center(child: UserAvatar(name: '张三', size: 40))),
       ));
-      expect(find.text('赵'), findsOneWidget);
+      expect(find.text('张'), findsOneWidget);
     });
 
     testWidgets('没有名字时显示人形图标', (WidgetTester tester) async {

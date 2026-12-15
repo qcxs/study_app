@@ -52,11 +52,8 @@ void registerUserHandlers(BridgeDispatcher d) {
   d.register('host.cookie.count',
       (String op, Map<String, dynamic> args, BridgeContext ctx) async {
     final Object? url = args['url'];
-    final Future<String> Function(String url)? reader = Account.cookieReader;
-    if (reader == null) return const BridgeReply.ok(0);
-    final String cookie = await reader(url is String && url.isNotEmpty
-        ? url
-        : ctx.config.url);
+    final String cookie = await Account.readCookiesForUrl(
+        url is String && url.isNotEmpty ? url : ctx.config.url);
     final int n = cookie.isEmpty
         ? 0
         : cookie.split(';').where((String s) => s.contains('=')).length;

@@ -52,6 +52,30 @@ void main() {
     expect(Account.instance.accounts.single.cookie, contains('p_auth_token=b'));
   });
 
+  test('cookie 入库前按名去重（同名保留最后一次）', () async {
+    await Account.instance.save(
+      '_uid=900000001; vc3=a; vc3=b; fid=90001; fid=90001',
+    );
+    final List<String> names = Account.instance.cookie
+        .split(';')
+        .map((String s) => s.trim().split('=').first)
+        .toList();
+    expect(names, <String>['_uid', 'vc3', 'fid']);
+    expect(Account.parseCookieHeader(Account.instance.cookie)['vc3'], 'b');
+  });
+
+  test('同 uid 再次 save 合并字段：只读回一个域也不冲掉其它字段', () async {
+    await Account.instance.save(
+      '_uid=900000001; vc3=keep; p_auth_token=t1; sso_t=9001',
+    );
+    await Account.instance.save('_uid=900000001; vc3=new');
+    final Map<String, String> m =
+        Account.parseCookieHeader(Account.instance.cookie);
+    expect(m['vc3'], 'new');
+    expect(m['p_auth_token'], 't1', reason: '未出现在本次读回里的字段要保留');
+    expect(m['sso_t'], '9001');
+  });
+
   test('两个账号：切换后 cookie 跟着换', () async {
     await Account.instance.save(cookie('900000001', token: 'a'));
     await Account.instance.save(cookie('900000002', token: 'b'));
@@ -156,9 +180,9 @@ void main() {
     expect(Account.instance.cookie, contains('p_auth_token=b'));
   });
 
-  test('readWebViewCookie：多域合并，但不写账号', () async {
+  test('readWebViewCookie：多域合并，且同名只留一份', () async {
     Account.cookieReader = (String url) async {
-      if (url.contains('passport2')) return '_uid=900000001; fid=90001';
+      if (url.contains('passport2')) return '_uid=900000001; fid=90001; fid=90002';
       if (url.contains('i.chaoxing')) return 'vc3=900token; p_auth_token=900jwt';
       return '';
     };
@@ -166,8 +190,9 @@ void main() {
 
     final String merged = await Account.instance.readWebViewCookie();
     expect(merged, contains('_uid=900000001'));
-    expect(merged, contains('fid=90001'));
+    expect(merged, contains('fid=90002'));
     expect(merged, contains('vc3=900token'));
+    expect(merged.split('fid=').length - 1, 1, reason: '同名项不能重复出现');
     expect(Account.instance.cookie, isEmpty, reason: '只读方法不应写会话');
     expect(Account.instance.accounts, isEmpty);
   });

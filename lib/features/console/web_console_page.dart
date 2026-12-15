@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:study_app/bridge/bridge_assets.dart';
 import 'package:study_app/bridge/bridge_dispatcher.dart';
 import 'package:study_app/bridge/bridge_handlers.dart';
 import 'package:study_app/core/auth/account.dart';
+import 'package:study_app/core/auth/cookie_codec.dart';
 import 'package:study_app/core/settings/app_settings.dart';
 import 'package:study_app/core/settings/host_config.dart';
 import 'package:study_app/core/sign/sign_location.dart';
@@ -29,6 +31,8 @@ import 'package:study_app/features/console/web_console/console_info_sheet.dart';
 import 'package:study_app/features/console/web_console/console_log_sheet.dart';
 import 'package:study_app/features/console/web_console/console_url_dialog.dart';
 import 'package:study_app/features/console/web_console/console_widgets.dart';
+import 'package:study_app/web/active_web_hosts.dart';
+import 'package:study_app/web/web_cookie_sync.dart';
 import 'package:study_app/web/web_host.dart';
 
 /// 通用网页控制台。
@@ -163,10 +167,11 @@ class WebConsoleState extends State<WebConsolePage> {
   /// `initialCookies` 是否已经写入过宿主（只写第一次加载）。
   bool _initialCookiesApplied = false;
 
-  /// 本页挂到 [Account] 上的 cookie 钩子（dispose 时只清自己的）。
-  Future<String> Function(String url)? _readerHook;
-  Future<void> Function(String url, String cookie)? _writerHook;
-  Future<void> Function()? _clearerHook;
+  /// 最近一次对齐 cookie 的 host（页内换子域时用来判断要不要重新同步）。
+  String _syncedHost = '';
+
+  /// cookie 同步串行链：页内连续跳转时按顺序同步，不并发读/写。
+  Future<void> _cookieSync = Future<void>.value();
 
   /// 收藏项带来的策略覆盖。
   UaPolicy? _policyOverride;
@@ -259,16 +264,10 @@ class WebConsoleState extends State<WebConsolePage> {
           onScheme: (String url) => _log.add(LogKind.warn, 'scheme', url),
         );
 
-    // 让「读取登录态」这类 App 级操作能拿到本页宿主的 cookie（含 HttpOnly）。
-    //
-    // 钩子是静态的：多页共存时只应清「自己挂上去的那一个」，否则登录页 dispose
-    // 会把另一个页面的读取器一起清掉，captureFromWebView 就永远读到空。
-    _readerHook = (String url) => _host.readCookies(url);
-    _writerHook = (String url, String cookie) => _host.setCookie(url, cookie);
-    _clearerHook = () => _host.clearCookies();
-    Account.cookieReader = _readerHook;
-    Account.cookieWriter = _writerHook;
-    Account.cookieClearer = _clearerHook;
+    // 登记为活动宿主：App 级的 cookie 读写（读登录态、切号重写）从活动宿主取，
+    // 不再由页面往 `Account` 上挂单槽钩子 —— 多页叠加时 pop 顶层不会把底层页
+    // 的通道一起清掉。
+    ActiveWebHosts.add(_host);
 
     _adviceCtl = ConsoleAdviceController(
       host: _host,
@@ -290,9 +289,7 @@ class WebConsoleState extends State<WebConsolePage> {
   void dispose() {
     _adviceCtl.dispose();
     AppSettings.instance.removeListener(_onSettingsChanged);
-    if (identical(Account.cookieReader, _readerHook)) Account.cookieReader = null;
-    if (identical(Account.cookieWriter, _writerHook)) Account.cookieWriter = null;
-    if (identical(Account.cookieClearer, _clearerHook)) Account.cookieClearer = null;
+    ActiveWebHosts.remove(_host);
     _host.dispose();
     _log.dispose();
     super.dispose();
@@ -306,6 +303,26 @@ class WebConsoleState extends State<WebConsolePage> {
     setState(() => _currentUrl = url);
     // 不依赖 onProgress：页面自己跳转 / 进度卡在 0.9x 时也要能识别。
     _adviceCtl.scheduleScans();
+    _syncCookieForHost(url);
+  }
+
+  /// 页内跳到另一个超星子域时，按新 host 重新对齐一次 cookie。
+  ///
+  /// 打开页面的首次同步在 [_applyConfigToHost] 里已经做过；这里处理后续跳转
+  /// （比如 302 到别的子域、页内点链接换域名）。非超星站点不碰。
+  void _syncCookieForHost(String url) {
+    final String host = Uri.tryParse(url)?.host ?? '';
+    if (host.isEmpty || host == _syncedHost) return;
+    _syncedHost = host;
+    if (!widget.injectAccountCookies || !WebCookieSync.isChaoxingHost(host)) return;
+    _cookieSync = _cookieSync.then((_) async {
+      if (!mounted) return;
+      try {
+        await WebCookieSync.sync(_host, url, Account.instance.cookie);
+      } catch (e) {
+        if (mounted) _log.add(LogKind.warn, 'cookie', '页内切换 host 同步失败：$e');
+      }
+    });
   }
 
   /// 顶栏分段切换（`CLIENT_SEGMENT_CONTROL`，作业/考试这类）。
@@ -411,9 +428,18 @@ class WebConsoleState extends State<WebConsolePage> {
     final String url = _currentUrl.isEmpty ? _config.url : _currentUrl;
     if (url.isEmpty) return;
     try {
-      final String cookie = await _host.readCookies(url);
+      final String cookie = CookieCodec.normalize(await _host.readCookies(url));
       if (!cookie.contains('_uid=')) return;
-      if (cookie == Account.instance.cookie) return;
+      final String current = CookieCodec.normalize(Account.instance.cookie);
+      final String curUid = Account.uidFromCookie(current);
+      final String newUid = Account.uidFromCookie(cookie);
+      // 同账号：合并（新值覆盖同名项）；换账号/新登录：整份替换（不能把旧号字段混进来）。
+      final String expected = (current.isNotEmpty &&
+              curUid.isNotEmpty &&
+              curUid == newUid)
+          ? CookieCodec.merge(current, cookie)
+          : cookie;
+      if (expected == current) return;
       final bool beforeLoggedIn = Account.instance.loggedIn;
       final String beforeUid = Account.instance.uid;
       await Account.instance.save(cookie);
@@ -439,7 +465,7 @@ class WebConsoleState extends State<WebConsolePage> {
     final String url = _currentUrl.isEmpty ? _config.url : _currentUrl;
     if (url.isEmpty) return;
     try {
-      final String cookie = await _host.readCookies(url);
+      final String cookie = CookieCodec.normalize(await _host.readCookies(url));
       final int n = cookie.isEmpty
           ? 0
           : cookie.split(';').where((String s) => s.contains('=')).length;
@@ -523,18 +549,26 @@ class WebConsoleState extends State<WebConsolePage> {
       enabledIds: enabled,
     );
     await _host.setInitScript(_buildInitScript(shim, userScripts));
-    final String effective;
-    if (widget.initialCookies.isNotEmpty && !_initialCookiesApplied) {
-      _initialCookiesApplied = true;
-      effective = widget.initialCookies;
+    final bool firstInitial =
+        widget.initialCookies.isNotEmpty && !_initialCookiesApplied;
+    if (firstInitial) _initialCookiesApplied = true;
+    final String cookie;
+    if (firstInitial) {
+      cookie = widget.initialCookies;
     } else if (!widget.injectAccountCookies) {
-      effective = '';
+      cookie = '';
     } else {
-      effective = Account.instance.cookie.isNotEmpty
+      cookie = Account.instance.cookie.isNotEmpty
           ? Account.instance.cookie
           : _config.cookie;
     }
-    if (effective.isNotEmpty) await _host.setCookie(_config.url, effective);
+    // 本次页面要注入 cookie：按 host 同步（身份不一致/有重复项先清超星各域，
+    // 再只写父域一份）；`injectAccountCookies=false` 且无 initialCookies
+    // （登录页，clearCookiesOnStart）完全不碰。
+    if (firstInitial || widget.injectAccountCookies) {
+      _syncedHost = Uri.tryParse(_config.url)?.host ?? _syncedHost;
+      await WebCookieSync.sync(_host, _config.url, cookie);
+    }
   }
 
   Future<void> _loadUrl(String url) async {

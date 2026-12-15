@@ -36,6 +36,28 @@ class CookieCodec {
         ?.group(1);
   }
 
+  /// 归一化 cookie 串：按名字去重（后出现的覆盖先出现的），丢掉空名/非法片段。
+  ///
+  /// 同一批 cookie 可能同时以 host-only 和父域 `.chaoxing.com` 两种形态存在，
+  /// 读回来会出现同名两项；直接保存/再注入会不断放大重复，且同名会话 cookie
+  /// 值冲突时服务端读到哪条不可控。所有入口（保存、注入、读回）都先过这里。
+  static String normalize(String raw) {
+    final Map<String, String> ordered = parseHeader(raw);
+    if (ordered.isEmpty) return '';
+    return ordered.entries
+        .map((MapEntry<String, String> e) => '${e.key}=${e.value}')
+        .join('; ');
+  }
+
+  /// 合并两段 cookie：以 [base] 为底，[incoming] 同名字段覆盖。
+  static String merge(String base, String incoming) {
+    final Map<String, String> merged = parseHeader(base);
+    merged.addAll(parseHeader(incoming));
+    return merged.entries
+        .map((MapEntry<String, String> e) => '${e.key}=${e.value}')
+        .join('; ');
+  }
+
   /// 从 cookie 里取 `_uid`（学习通登录态的唯一标识）。
   static String uidFromCookie(String cookie) {
     final String raw = (value(cookie, '_uid') ?? '').trim();

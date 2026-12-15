@@ -70,6 +70,9 @@ class StubWebHost implements WebHost {
   Future<void> clearCookies() async {}
 
   @override
+  Future<void> clearCookiesForUrls(Iterable<String> urls) async {}
+
+  @override
   Future<String> readCookies(String url) async => '';
 
   @override
