@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -43,6 +42,16 @@ class InAppWebViewHost implements WebHost {
   InAppWebViewController? _controller;
   String _initScript = '';
   String _userAgent = '';
+
+  /// 已经 `addUserScript` 进 WebView 的那一份（改注入脚本时先移除旧的）。
+  ///
+  /// 为什么不能只靠 `initialUserScripts`：它是**建 WebView 那一刻**的快照，
+  /// 而 `cx_bridge.js` 是 initState 之后异步加载、再 `setInitScript` 的 ——
+  /// 那时 WebView 已经建好，那次 `evaluateJavascript` 只作用于当时文档（about:blank），
+  /// 真正导航过去的页面里**一条注入都没有**（Android 端桥全失效、`window.jsBridge`
+  /// undefined 就是这个）。`addUserScript` 是持久的，之后每个新文档都会在
+  /// AT_DOCUMENT_START 跑到它。
+  UserScript? _userScript;
 
   /// 待注入的内置页面 HTML（loadHtml 用；配合 shouldInterceptRequest 造出 https 源，
   /// 否则 bout:blank 是不透明源，crypto.subtle 不可用 → 签名测试会失败）。
@@ -141,13 +150,6 @@ class InAppWebViewHost implements WebHost {
       key: _key,
       webViewEnvironment: _env,
       initialSettings: _settings(),
-      initialUserScripts: UnmodifiableListView<UserScript>(<UserScript>[
-        if (_initScript.isNotEmpty)
-          UserScript(
-            source: _initScript,
-            injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
-          ),
-      ]),
       onWebViewCreated: (InAppWebViewController controller) {
         _controller = controller;
         controller.addJavaScriptHandler(
@@ -162,6 +164,8 @@ class InAppWebViewHost implements WebHost {
         }
         _pending.clear();
         if (_initScript.isNotEmpty) {
+          // 持久注册（之后每个新文档都会在 AT_DOCUMENT_START 跑到）+ 当前文档兜底。
+          _applyUserScript(controller);
           controller.evaluateJavascript(source: _initScript);
         }
       },
@@ -317,12 +321,37 @@ class InAppWebViewHost implements WebHost {
   Future<void> setInitScript(String javascript) async {
     _initScript = javascript;
     await _withController((InAppWebViewController c) async {
+      await _applyUserScript(c);
       try {
+        // 当前文档立即生效（用户脚本开关等设置变更走这条）
         await c.evaluateJavascript(source: javascript);
       } catch (_) {
-        // 文档还没就绪时忽略：`initialUserScripts` 会在下次加载生效
+        // 文档还没就绪时忽略：新文档靠 addUserScript 注入
       }
     });
+  }
+
+  /// 把注入脚本**持久**挂到 WebView 上（跨导航、跨新文档）。
+  Future<void> _applyUserScript(InAppWebViewController c) async {
+    if (_initScript.isEmpty) return;
+    try {
+      final UserScript? old = _userScript;
+      if (old != null) {
+        try {
+          await c.removeUserScript(userScript: old);
+        } catch (_) {
+          // 移除失败不致命：cx_bridge.js 开头有 `__CX_SHELL__.version` 守卫，不会重复初始化
+        }
+      }
+      final UserScript script = UserScript(
+        source: _initScript,
+        injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+      );
+      await c.addUserScript(userScript: script);
+      _userScript = script;
+    } catch (e) {
+      debugPrint('addUserScript failed: $e');
+    }
   }
 
   @override
