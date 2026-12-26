@@ -1,5 +1,7 @@
 # study_app — 学习通跨平台客户端（非官方）
 
+> 官方文档站：<https://qcxs.github.io/study_app/>（方案、功能、架构与构建说明） · 仓库：<https://github.com/qcxs/study_app>
+
 用 Flutter 编写的学习通（`com.chaoxing.mobile`）第三方客户端，支持 **Android** 与 **Windows**。
 它不修改、不劫持官方 App，而是自己搭一个网页容器，把页面需要的运行环境（桥接、UA、设备信息、签名）按官方规则补齐，
 让官方 H5 像在官方 App 里一样工作；课程、章节、视频、考试、签到这类功能则直接走原生接口。

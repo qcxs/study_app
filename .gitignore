@@ -57,3 +57,8 @@ android/key.properties
 android/app/key.jks
 *.keystore
 *.jks
+
+# 文档站（VitePress）
+node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
