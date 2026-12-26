@@ -1,10 +1,10 @@
 import 'package:study_app/core/ua/ua_algorithm.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// 理论校验：Dart 实现必须与独立实现生成的结果以及真机/浏览器抓到的真实 UA 逐字节一致。
+/// 理论校验：Dart 实现必须与独立实现生成的结果一致；测试向量使用合成 uniqueId（9 开头），结构与真实 UA 同形。
 void main() {
   group('schild / UA 生成', () {
-    // 测试向量：学习通 6.7.2 的 UA 与 schild。
+    // 合成测试向量：6.7.2 UA 与 schild（uniqueId 已替换为 9 开头合成值）。
     test('6.7.2 / SM-N9006 → a473aa85…', () {
       const UaProfile p = UaProfile(
         httpAgent: 'Dalvik/2.1.0 (Linux; U; Android 15; SM-N9006 Build/V417IR)',
@@ -26,7 +26,7 @@ void main() {
       );
     });
 
-    // 测试向量：MuMu(2201123C/Android 15) 参数生成，已通过服务端考试门校验。
+    // 合成测试向量：7.0.6 / 2201123C 参数生成（uniqueId 已替换为 9 开头合成值）。
     test('7.0.6 / 2201123C → e0c0f60c…', () {
       const UaProfile p = UaProfile(
         httpAgent: 'Dalvik/2.1.0 (Linux; U; Android 15; 2201123C Build/V417IR)',
@@ -40,7 +40,7 @@ void main() {
           'e0c0f60c58d96d28f0454a298dfd54c8');
     });
 
-    // 证据来源：浏览器实际发出、服务端返回完整考试页那次请求的 User-Agent 头。
+    // 合成测试向量：Pixel 6 / 7.0.6 / 假 uniqueId（结构与真实 UA 同形）。
     test('Pixel 6 / 7.0.6 / 假 uniqueId → e925474a…', () {
       const UaProfile p = UaProfile(
         httpAgent:
@@ -74,7 +74,7 @@ void main() {
   });
 
   group('UA 解析（与页面同一正则）', () {
-    test('解析真实 6.7.2 UA', () {
+    test('解析 6.7.2 UA（合成向量）', () {
       final UaFields? f = UaAlgorithm.parse(
         'Dalvik/2.1.0 (Linux; U; Android 15; SM-N9006 Build/V417IR) '
         '(schild:a473aa85a0740e804924d11c794eab93) (device:SM-N9006) '

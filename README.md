@@ -21,7 +21,12 @@ AI 时代，写代码不再是门槛，**正向**（从零自己实现一个客�
 
 - **信息架构**：两 tab（**课程** / **我的**）；设置是独立页；统一登录页（扫码 / 密码 / 网页 / Cookie 四 tab，宽/窄屏自适应）+ 头像「账号」弹窗（切换 / 删除 / 添加账号）。
 - **多账号**：按 uid 去重，资料、课程缓存、SSO 凭据按账号隔离；点顶栏/侧栏头像可切号、退出。
-- **课程**：原生课程列表（含「我教的课」）、章节树、视频播放 + 任务点上报、课程更多（成员 / 学习记录 / 简介 / 考核）。
+- **课程**：原生课程列表（含「我教的课」）、章节树、视频播放 + 任务点上报、课程更多（成员 / 学习记录 / 资料 / 简介 / 考核）、作业 / 考试红点角标、课程任务（签到 / 分组任务动态列表）。课程详情页仿 APK 三 Tab：**任务**（作业 / 考试固定按钮 + 内嵌任务列表）、**章节**（内嵌章节树）、**更多**（固定资料入口 + 成员 / 学习记录 / 服务端更多导航 / 课程简介等）；顶栏菜单「在浏览器中打开课程首页」，无左侧课程卡片与通知按钮。
+- **课程资料**：原生列表（文件夹下钻、目录内搜索、分页加载）；网页 / 笔记 / 微课等带 http(s) 地址的资料可在应用内直接打开，其余类型可一键转到网页版资料页。
+- **课程任务**：原生列表（`ppt/activeAPI/taskactivelist`）；按服务端顺序展示签到、分组任务等动态项（标题 / 结束时间 / 官方图标 / 未读点）。点击行为对齐官方 `V8→H8→x8`：点开先写本地已读（`CourseTaskReads`，对应官方 `TaskRedCountDatabase`，只写本地）→ 消红点 → 用应用内网页壳打开服务端 `url`（签到复用定位 / 拍照 / 扫码桥）→ 返回后自动重拉列表。未读口径同官方 `M8`：仅「进行中且 `startTime` 在最近 7 天内」的任务按本地已读判断红点，其余一律已读。
+- **懒加载与缓存**：课程页初始只请求「任务」Tab，切到「章节」/「更多」首次才创建页面并请求，已访问 Tab 用 KeepAlive 保持状态。服务层缓存：任务 60 秒内存；章节树 30 分钟 `AppStore` 持久缓存；更多 v2 导航与课程信息 10 分钟内存缓存；下拉 / 按钮 / 顶栏刷新强制重拉并更新缓存。
+- **章节阅读「上一节 / 下一节」**：接住 H5 通知 `CLIENT_CHAPTER_CHANGE_PAGE`（`optionType` 1 上 / 2 下，`cardNum` 当前卡片下标）；`ChapterService.fetchCards` 调 `gas/knowledge` 取节内 `card.data[]`，`VideoService.cardsUri(..., num: 下标)` 加载对应卡片；节内先翻卡片，边界时跳到相邻可读节（跳过 layer=1 章标题；上一节落到最后一张卡片）；首末节提示；用 `pushReplacement` 换页，返回直接回章节列表。
+- **网页加载进度**：Windows 后端 `LoadingState`（`none / loading / navigationCompleted`）经 `web_progress.dart` 映射为 0 / 0.15 / 1.0；Android 的真实百分比把 0.99 以上归一为完成；`navigationCompleted` 主文档可用后进度条即隐藏，不再卡在 15%。
 - **考试 / 签到**：手机端进入考试 + 交卷；全类型签到（普通 / 签到码 / 手势 / 二维码 / 拍照 / 位置 / 位置 + 人脸）。
 - **网页控制台**：内置 WebView 控制台承载所有 H5 页面，桥脚本常驻注入，另有可选用户脚本（如考试页解除粘贴限制）。
 - **相机**：Android 实时扫码 + 系统相机；Windows 抓拍 + 纯 Dart 解码。
@@ -50,12 +55,12 @@ lib/
 │  ├─ net/                     cx_http / cx_client / cx_headers / cx_ua / http_cookies
 │  ├─ api/                     各域接口（URL + 请求 + 解析）：course / chapter / video / course_info /
 │  │                           course_detail / course_more / study_record / notice / native_login /
-│  │                           qr_login / sso_client / version_watch
+│  │                           qr_login / sso_client / version_watch / course_materials / work_exam_api / course_tasks
 │  ├─ model/                   纯数据模型：course / chapter / video / user_profile / account_entry
 │  ├─ auth/                    account（多账号会话）/ account_storage / cookie_codec / sso_bootstrap
 │  ├─ sign/                    签到协议：sign_photo / sign_face / sign_location / sign_device_code
 │  ├─ ua/                      ua_algorithm / pc_ua_algorithm / ua_presets（数据+规则）/ ua_types（枚举+UaPreset）/ cx_target
-│  ├─ settings/                app_settings / host_config / app_store / app_paths / course_store
+│  ├─ settings/                app_settings / host_config / app_store / app_paths / course_store / course_task_reads
 │  ├─ platform/                native_channel / image_cache / local_env / aes128 / scan_content
 │  └─ ui/                      通用组件：ui_kit / async_view / cx_image / user_avatar / screen_size_ext
 ├─ web/                        WebView 宿主抽象 + 平台实现（inappwebview / windows）+ page_advisor + exit_guard
@@ -64,7 +69,7 @@ lib/
 │  └─ handlers/                按域注册 + CLIENT_* 通知处理（env / sign / user / host / notification / support）
 ├─ features/                   用户可见页面
 │  ├─ console/                 内置网页控制台（web_console_page.dart + web_console/ 子件 + 收藏 / 历史 / 桥测试页）
-│  ├─ course/                  课程列表 / 卡片 / 首页 / 章节 / 视频 / 更多 / 成员 / 学习记录
+│  ├─ course/                  课程列表 / 卡片 / 首页 / 章节 / 视频 / 更多 / 成员 / 学习记录 / 资料 / 任务
 │  ├─ account/                 统一登录页（login_page + tabs/ 四面板）/ web_login_page /
 │  │                           account_switcher_dialog（切换 / 删除 / 添加账号）/ cookie_login_dialog 薄壳
 │  ├─ profile/                 「我的」

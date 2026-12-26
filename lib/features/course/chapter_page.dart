@@ -14,9 +14,12 @@ import 'package:study_app/app/open_page.dart';
 /// 拿到「章 / 节 + 任务点 x/y + 视频附件」后就能直接进原生视频页，
 /// 不再依赖 v2 页面的 SPA 路由（那条路在 WebView 里点，没法接任务点上报）。
 class ChapterPage extends StatefulWidget {
-  const ChapterPage({super.key, required this.item});
+  const ChapterPage({super.key, required this.item, this.embedded = false});
 
   final CourseItem item;
+
+  /// 嵌入课程页 Tab 时为 true：不画自己的 Scaffold / AppBar，只留可刷新的章节列表。
+  final bool embedded;
 
   @override
   State<ChapterPage> createState() => _ChapterPageState();
@@ -26,16 +29,27 @@ class _ChapterPageState extends State<ChapterPage> {
   ChapterTreeResult _result = ChapterTreeResult.empty;
   bool _loading = false;
 
+  // —— 阅读页「上一节 / 下一节」导航状态（官方 CLIENT_CHAPTER_CHANGE_PAGE → G5/T5/F5）——
+  /// 可导航的「节」列表：优先 layer >= 2 的节，跳过章标题（layer 1）；没有节时才退回全部节点。
+  List<ChapterNode> _navNodes = const <ChapterNode>[];
+  int _navIndex = -1;
+  ChapterNode? _currentNode;
+  int _cardIndex = 0;
+  int _cardTotal = 0;
+  bool _navBusy = false;
+  int _readerSeq = 0;
+  int _activeReaderSeq = 0;
+
   @override
   void initState() {
     super.initState();
     _load();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool force = false}) async {
     if (_loading) return;
     setState(() => _loading = true);
-    final ChapterTreeResult r = await ChapterService.fetch(widget.item);
+    final ChapterTreeResult r = await ChapterService.fetch(widget.item, force: force);
     if (!mounted) return;
     setState(() {
       _result = r;
@@ -43,40 +57,196 @@ class _ChapterPageState extends State<ChapterPage> {
     });
   }
 
+  List<ChapterNode> _buildNavNodes(List<ChapterNode> rows) {
+    final List<ChapterNode> sections =
+        rows.where((ChapterNode n) => n.layer >= 2).toList(growable: false);
+    return sections.isNotEmpty ? sections : rows;
+  }
+
+  /// 当前节点在可导航列表中的位置。
+  /// 若用户点的是章标题（不在节列表里），用「它前面有多少节 - 1」定位：
+  /// 下一节 = 它后面的第一节，上一节 = 它前面的最后一节。
+  int _navIndexOf(ChapterNode node, List<ChapterNode> nav, List<ChapterNode> rows) {
+    final int direct = nav.indexWhere((ChapterNode n) => n.id == node.id);
+    if (direct >= 0) return direct;
+    int before = 0;
+    for (final ChapterNode r in rows) {
+      if (r.id == node.id) break;
+      if (r.layer >= 2) before++;
+    }
+    return before - 1;
+  }
+
   /// 点章节 = 打开这一节的 H5 页面（与 APK 行为一致）。
   ///
   /// 页面里可能有视频、PPT、文档等多个附件；点视频时 H5 会发
-  /// `CLIENT_OPEN_CHAPTER_VIDEO`，这里再接住 → 原生视频页（任务点上报）。
-  /// PPT/文档等由页面自己渲染或走 `CLIENT_OPEN_URL`，不需要我们特判。
+  /// `CLIENT_OPEN_CHAPTER_VIDEO` → 原生视频页（任务点上报）。
+  /// 章末「下一节 / 上一节」按钮发 `CLIENT_CHAPTER_CHANGE_PAGE`
+  /// （`{optionType: 1 上一节 / 2 下一节, cardNum: 当前卡片下标}`）→ 见 [_changeChapterPage]。
   void _openNode(ChapterNode node) {
-    openApkPage(
+    final List<ChapterNode> rows = _result.flatten();
+    final List<ChapterNode> nav = _buildNavNodes(rows);
+    _navNodes = nav;
+    _navIndex = _navIndexOf(node, nav, rows);
+    _currentNode = node;
+    _cardIndex = 0;
+    _cardTotal = 0;
+    _navBusy = false;
+    _openReader(node, 0, replace: false);
+  }
+
+  /// 打开 / 替换章节阅读页（`replace: true` 时把当前 WebView 路由换掉，返回仍直接回章节列表）。
+  void _openReader(ChapterNode node, int cardIndex, {required bool replace}) {
+    final int seq = ++_readerSeq;
+    _activeReaderSeq = seq;
+    _currentNode = node;
+    final Future<void> future = openApkPage(
       context,
       title: '${widget.item.title} · ${node.label.isEmpty ? node.name : node.label}',
-      url: VideoService.cardsUri(widget.item, node.id).toString(),
+      url: VideoService.cardsUri(widget.item, node.id, num: cardIndex).toString(),
+      replace: replace,
       onNotification: (String name, Map<String, Object?> payload) {
-        if (name != 'CLIENT_OPEN_CHAPTER_VIDEO') return;
-        final VideoBridgeParam b = VideoBridgeParam.fromMap(payload);
-        if (!b.ok) return;
-        if (!mounted) return;
-        Navigator.of(context).push(MaterialPageRoute<void>(
-          builder: (_) => VideoPage(
-            item: widget.item,
-            chapter: node,
-            attachment: ChapterAttachment(
-              id: '',
-              type: 'video',
-              objectId: b.objectId,
-            ),
-            bridge: b,
-          ),
-        ));
+        if (name == 'CLIENT_OPEN_CHAPTER_VIDEO') {
+          _openChapterVideo(node, payload);
+        } else if (name == 'CLIENT_CHAPTER_CHANGE_PAGE') {
+          _changeChapterPage(payload);
+        }
       },
     );
+    future.whenComplete(() {
+      // 只有仍是当前阅读页时才清标记；被替换时旧页的完成回调不能清掉新页的 seq。
+      if (_activeReaderSeq == seq) _activeReaderSeq = 0;
+    });
+  }
+
+  void _openChapterVideo(ChapterNode node, Map<String, Object?> payload) {
+    final VideoBridgeParam b = VideoBridgeParam.fromMap(payload);
+    if (!b.ok) return;
+    if (!mounted) return;
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => VideoPage(
+        item: widget.item,
+        chapter: node,
+        attachment: ChapterAttachment(
+          id: '',
+          type: 'video',
+          objectId: b.objectId,
+        ),
+        bridge: b,
+      ),
+    ));
+  }
+
+  /// 处理 H5 的「上一节 / 下一节」（`CLIENT_CHAPTER_CHANGE_PAGE`）。
+  ///
+  /// 官方 6.2.3：`course/h` → `ChapterDetailActivity.G5(optionType, cardNum)` →
+  ///   * 同一节内有多张卡片时：`cardNum ± 1`（`ViewPager.setCurrentItem`）；
+  ///   * 已是首/末卡片时：`T5` → `F5(direction)` → `ViewModel.O(±1)` 切相邻 **节**；
+  ///   * 官方数据来自 `gas/knowledge?...card.fields(...).contentcard(all)`，卡片下标即 `num`
+  ///     （`ChapterCardFragment` 的 `KnowledgeCard.position`）。
+  /// 本 App 每张卡片是一个独立 `WebConsolePage`（`knowledge/cards?...&num=<下标>`），
+  /// 所以这里用 `pushReplacement` 换页：节内换 `num`，跨节换 `knowledgeid` 并回到 `num=0`
+  /// （上一节则打开它最后一张卡片）。这样返回时直接回章节列表，不会叠一串历史。
+  Future<void> _changeChapterPage(Map<String, Object?> payload) async {
+    if (_navBusy) return;
+    final int option = int.tryParse('${payload['optionType'] ?? ''}') ?? 0;
+    if (option != 1 && option != 2) return;
+    final ChapterNode? current = _currentNode;
+    if (current == null || _navNodes.isEmpty) return;
+    final int seq = _activeReaderSeq;
+    final int reported =
+        int.tryParse('${payload['cardNum'] ?? ''}') ?? _cardIndex;
+    _navBusy = true;
+    try {
+      // 首次点按钮才去拉当前节的卡片列表（正常一节 1 张；为空则按 1 页处理）。
+      int total = _cardTotal;
+      if (total <= 0) {
+        final KnowledgeCardsResult r =
+            await ChapterService.fetchCards(widget.item, current.id);
+        if (!mounted || _activeReaderSeq != seq) return;
+        if (!r.ok) {
+          _showNavMessage('章节切换失败：${r.error ?? '卡片列表没拉到'}');
+          return;
+        }
+        total = r.cards.length;
+        _cardTotal = total;
+      }
+      final int pageCount = total < 1 ? 1 : total;
+      final int cur = reported < 0
+          ? 0
+          : (reported >= pageCount ? pageCount - 1 : reported);
+
+      bool sameNode = false;
+      int targetNodeIndex = _navIndex;
+      int targetCard;
+      if (option == 2) {
+        if (cur + 1 < pageCount) {
+          sameNode = true;
+          targetCard = cur + 1;
+        } else {
+          targetNodeIndex = _navIndex + 1;
+          targetCard = 0;
+        }
+      } else {
+        if (cur > 0) {
+          sameNode = true;
+          targetCard = cur - 1;
+        } else {
+          targetNodeIndex = _navIndex - 1;
+          targetCard = 0;
+        }
+      }
+
+      if (sameNode) {
+        _cardIndex = targetCard;
+        _openReader(current, targetCard, replace: true);
+        return;
+      }
+      if (targetNodeIndex < 0 || targetNodeIndex >= _navNodes.length) {
+        _showNavMessage(option == 2 ? '已经是最后一节了' : '已经是第一节了');
+        return;
+      }
+
+      final ChapterNode target = _navNodes[targetNodeIndex];
+      int nextCard = 0;
+      int nextTotal = 0;
+      if (option == 1) {
+        // 上一节：落到它的最后一张卡片。
+        final KnowledgeCardsResult r =
+            await ChapterService.fetchCards(widget.item, target.id);
+        if (!mounted || _activeReaderSeq != seq) return;
+        if (!r.ok) {
+          _showNavMessage('章节切换失败：${r.error ?? '卡片列表没拉到'}');
+          return;
+        }
+        nextTotal = r.cards.length;
+        nextCard = nextTotal > 0 ? nextTotal - 1 : 0;
+      }
+      _navIndex = targetNodeIndex;
+      _cardIndex = nextCard;
+      _cardTotal = nextTotal;
+      _currentNode = target;
+      _openReader(target, nextCard, replace: true);
+    } finally {
+      _navBusy = false;
+    }
+  }
+
+  void _showNavMessage(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
   }
 
   @override
   Widget build(BuildContext context) {
     final ColorScheme cs = Theme.of(context).colorScheme;
+    final Widget body = RefreshIndicator(
+      onRefresh: () => _load(force: true),
+      child: _buildBody(context),
+    );
+    if (widget.embedded) return body;
     return Scaffold(
       appBar: AppBar(
         title: Text('章节 · ${widget.item.title}',
@@ -95,14 +265,11 @@ class _ChapterPageState extends State<ChapterPage> {
           IconButton(
             tooltip: '刷新',
             icon: const Icon(Icons.refresh),
-            onPressed: _loading ? null : _load,
+            onPressed: _loading ? null : () => _load(force: true),
           ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: _load,
-        child: _buildBody(context),
-      ),
+      body: body,
     );
   }
 
@@ -126,7 +293,7 @@ class _ChapterPageState extends State<ChapterPage> {
               FilledButton.tonalIcon(
                 icon: const Icon(Icons.refresh, size: 16),
                 label: const Text('重试'),
-                onPressed: _loading ? null : _load,
+                onPressed: _loading ? null : () => _load(force: true),
               ),
               OutlinedButton.icon(
                 icon: const Icon(Icons.public, size: 16),

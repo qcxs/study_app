@@ -29,7 +29,7 @@ const String _teachersBody = '''
 {"result":1,"data":{"teamAssistantData":[],"clazzId":920000002,"count":2,
  "teamTeacherData":[
   {"img":"https://photo.chaoxing.com/p/910000102_80","role":1,"loginName":"","name":"教师甲","personId":910000103,"userId":"910000102"},
-  {"img":"https://photo.chaoxing.com/p/910000101_80","role":1,"loginName":"","name":"李老师","personId":910000006,"userId":"910000101"}],
+  {"img":"https://photo.chaoxing.com/p/910000101_80","role":1,"loginName":"","name":"教师乙","personId":910000006,"userId":"910000101"}],
  "courseId":930000003}}
 ''';
 
@@ -98,7 +98,7 @@ void main() {
       expect(t.first.uid, '910000102');
       expect(t.first.name, '教师甲');
       expect(t.first.isTeacher, isTrue);
-      expect(t.last.name, '李老师');
+      expect(t.last.name, '教师乙');
     });
 
     test('学生：名字/头像/积分/学习页 URL 都带出来', () {

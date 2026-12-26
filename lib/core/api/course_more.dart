@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'package:study_app/core/api/course_api.dart';
+import 'package:study_app/core/auth/account.dart';
 import 'package:study_app/core/net/cx_client.dart';
 import 'package:study_app/core/net/cx_http.dart';
 
@@ -82,6 +83,27 @@ class CourseMoreService {
 
   /// 最近一次结果（调试探针用）。
   static CourseMoreResult? lastResult;
+
+  /// 内存缓存：v2 导航项 / 深链基址在一次使用期间可复用，避免来回切 Tab / 重进课程页重复请求。
+  static const Duration cacheTtl = Duration(minutes: 10);
+  static final Map<String, _MoreCacheEntry> _cache = <String, _MoreCacheEntry>{};
+
+  static String cacheKey(CourseIdentity item) =>
+      '${Account.instance.uid}:${item.courseId}:${item.clazzId}:${item.personId}';
+
+  static CourseMoreResult? cached(CourseIdentity item, {int? nowMs}) {
+    final _MoreCacheEntry? e = _cache[cacheKey(item)];
+    if (e == null) return null;
+    final int now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    if (now - e.at > cacheTtl.inMilliseconds) return null;
+    return e.result;
+  }
+
+  static void invalidate(CourseIdentity item) {
+    _cache.remove(cacheKey(item));
+  }
+
+  static void clearCache() => _cache.clear();
 
   /// v2 课程页入口：带上 v1 的 `enc`/`openc` 打过去，服务端 302 到 v2 并下发新 `enc`。
   static Uri entryUri(CourseLinks links) => Uri.parse(
@@ -170,7 +192,17 @@ class CourseMoreService {
     String? cookie,
     CourseLinks? links,
     PageGet? page,
+    bool force = false,
   }) async {
+    // 注入了 page / cookie 或显式传 links（单测 / 临时账号）时绕过缓存。
+    final bool useCache = page == null && cookie == null && links == null;
+    if (useCache && !force) {
+      final CourseMoreResult? hit = cached(item);
+      if (hit != null) {
+        lastResult = hit;
+        return hit;
+      }
+    }
     CourseLinks? l = links ?? CourseService.cachedLinks(item.clazzId);
     if (l == null || !l.valid) {
       final ({CourseLinks? links, String? error}) r =
@@ -200,10 +232,23 @@ class CourseMoreService {
             error: '课程页里没有导航项（页面结构可能变了，或这门课没有 v2 页）',
           )
         : CourseMoreResult(entries: entries, v2Base: base);
+    if (useCache && r.ok) {
+      _cache[cacheKey(item)] = _MoreCacheEntry(
+        r,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+    }
     lastResult = r;
     return r;
   }
 
   static String _stripTags(String s) =>
       s.replaceAll(RegExp(r'<[^>]*>'), '').replaceAll('&nbsp;', ' ');
+}
+
+class _MoreCacheEntry {
+  const _MoreCacheEntry(this.result, this.at);
+
+  final CourseMoreResult result;
+  final int at;
 }

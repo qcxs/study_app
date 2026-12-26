@@ -43,6 +43,8 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+# Gradle 构建输出（含 reports/problems/problems-report.html）
+/android/build/
 
 # 本机环境与临时文件
 android/local.properties

@@ -152,13 +152,13 @@ class VideoService {
 
   // ------------------------------------------------------- 视频页配置
 
-  static Uri cardsUri(CourseIdentity item, int knowledgeId) {
+  static Uri cardsUri(CourseIdentity item, int knowledgeId, {int num = 0}) {
     final String cpi =
         item.personId.isNotEmpty ? item.personId : Account.instance.uid;
     return Uri.parse(
       'https://mooc1-api.chaoxing.com/knowledge/cards'
       '?clazzid=${item.clazzId}&courseid=${item.courseId}'
-      '&knowledgeid=$knowledgeId&num=0&isPhone=1&control=true'
+      '&knowledgeid=$knowledgeId&num=$num&isPhone=1&control=true'
       '&cpi=$cpi&pagestate=0&isMicroCourse=false',
     );
   }

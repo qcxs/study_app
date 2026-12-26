@@ -10,8 +10,8 @@ void main() {
       expect(
         isOneTimeExamEntryUrl(
           'https://mooc1.chaoxing.com/exam-ans/exam/phone/task-exam'
-          '?taskrefId=7054130&courseId=930000011&classId=920000011'
-          '&userId=292679477&role=&source=0&enc_task=0cf57d5b&cpi=900000001&vx=1',
+          '?taskrefId=9500001&courseId=930000001&classId=920000001'
+          '&userId=900000001&role=&source=0&enc_task=9cf57d5b&cpi=910000001&vx=1',
         ),
         isTrue,
       );
@@ -21,7 +21,7 @@ void main() {
       expect(
         isOneTimeExamEntryUrl(
           'https://mooc1.chaoxing.com/exam-ans/exam/test/examcode/examnotes'
-          '?reset=true&examId=7054130&courseId=930000011&classId=920000011',
+          '?reset=true&examId=9500001&courseId=930000001&classId=920000001',
         ),
         isTrue,
       );
@@ -66,10 +66,10 @@ void main() {
       expect(
         examListUrlFrom(
           'https://mooc1.chaoxing.com/exam-ans/exam/phone/task-exam'
-          '?taskrefId=7054130&courseId=930000011&classId=920000011&enc_task=x',
+          '?taskrefId=9500001&courseId=930000001&classId=920000001&enc_task=x',
         ),
         'https://mooc1.chaoxing.com/exam-ans/exam/phone/task-list'
-        '?courseId=930000011&classId=920000011&cpi=0&vx=1&curTop=2',
+        '?courseId=930000001&classId=920000001&cpi=0&vx=1&curTop=2',
       );
     });
 

@@ -188,10 +188,10 @@ class CourseService {
   /// APK 7.0.6 的真实形态（`backclazzdata?...getTchClazzType=1`）：
   /// ```json
   /// {"cfid":-1,"key":"tea_930000011",
-  ///  "content":{"dtype":"Course","name":"课程测试","id":930000011,"roletype":1,
-  ///   "teacherfactor":"测试","cpi":910000011,
+  ///  "content":{"dtype":"Course","name":"示例课程","id":930000011,"roletype":1,
+  ///   "teacherfactor":"示例教师","cpi":910000011,
   ///   "imageurl":"https://p.ananas.chaoxing.com/star3/origin/….png",
-  ///   "clazz":[{"clazzId":920000011,"clazzName":"默认班级","clazzStudentCount":1}]}}
+  ///   "clazz":[{"clazzId":920000011,"clazzName":"示例班级","clazzStudentCount":1}]}}
   /// ```
   /// 注意 `content.id` 是**课程 id**（学生条目那层是班级 id），班级在 `clazz[]` 里。
   static CourseItem? _teachingOf(Object rawChannel, Map<Object?, Object?> content) {

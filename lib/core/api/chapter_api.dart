@@ -1,14 +1,97 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+
 import 'package:study_app/core/auth/account.dart';
 import 'package:study_app/core/api/course_api.dart';
 import 'package:study_app/core/model/chapter.dart';
 import 'package:study_app/core/net/cx_client.dart';
 import 'package:study_app/core/net/cx_http.dart';
+import 'package:study_app/core/settings/app_store.dart';
 
 export 'package:study_app/core/model/chapter.dart';
+
+/// 一节（knowledge）里的一张卡片。官方 `Knowledge2.cardList` / `KnowledgeCard`。
+@immutable
+class KnowledgeCardInfo {
+  const KnowledgeCardInfo({
+    required this.id,
+    this.title = '',
+    this.order = 0,
+  });
+
+  final String id;
+  final String title;
+  final int order;
+}
+
+/// `gas/knowledge` 返回的卡片列表（用于「下一节 / 上一节」在节内多卡片时翻页）。
+@immutable
+class KnowledgeCardsResult {
+  const KnowledgeCardsResult({
+    this.knowledgeId = 0,
+    this.title = '',
+    this.cards = const <KnowledgeCardInfo>[],
+    this.error,
+  });
+
+  final int knowledgeId;
+  final String title;
+  final List<KnowledgeCardInfo> cards;
+  final String? error;
+
+  bool get ok => error == null;
+  int get count => cards.length;
+}
 
 /// 章节接口。
 class ChapterService {
   ChapterService._();
+
+  /// 章节树（节点 / 任务点 / 视频附件）相对稳定，落 `AppStore` 持久缓存，跨重启复用。
+  /// 30 分钟内再次进入直接用缓存；下拉 / 顶栏刷新会 [invalidate] 后强制重拉。
+  static const Duration cacheTtl = Duration(minutes: 30);
+
+  static String cacheKey(CourseIdentity item) =>
+      'chapter.cache.${Account.instance.uid}:${item.courseId}:${item.clazzId}:${item.personId}';
+
+  /// 读缓存（仅取成功解析的章节树）；没有 / 过期 / 损坏返回 null。
+  static ChapterTreeResult? cached(CourseIdentity item, {int? nowMs}) {
+    final String raw = AppStore.instance.getString(cacheKey(item), '');
+    if (raw.isEmpty) return null;
+    try {
+      final Object? v = jsonDecode(raw);
+      if (v is! Map) return null;
+      final int at = (v['at'] as num?)?.toInt() ?? 0;
+      final String body = v['body'] is String ? v['body'] as String : '';
+      if (body.isEmpty) return null;
+      final int now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+      if (at <= 0 || now - at > cacheTtl.inMilliseconds) return null;
+      final ChapterTreeResult parsed = parse(body, fetchedAt: at);
+      if (!parsed.ok) return null;
+      return ChapterTreeResult(
+        courseName: parsed.courseName,
+        jobCount: parsed.jobCount,
+        nodes: parsed.nodes,
+        fetchedAt: parsed.fetchedAt,
+        httpStatus: 200,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _writeCache(CourseIdentity item, String body, int at) async {
+    if (body.isEmpty) return;
+    await AppStore.instance.set(
+      cacheKey(item),
+      jsonEncode(<String, Object?>{'at': at, 'body': body}),
+    );
+  }
+
+  /// 作废章节缓存（下拉刷新 / 顶栏刷新 / 换号时用）。
+  static Future<void> invalidate(CourseIdentity item) =>
+      AppStore.instance.set(cacheKey(item), null);
 
   /// `gas/clazz` 的 fields 参数。
   ///
@@ -33,6 +116,94 @@ class ChapterService {
     );
   }
 
+  /// 单节详情（含 `card.data[]`）：官方 `g7/g` 用 `gas/knowledge?...&fields=...,card.fields(...).contentcard(all)`。
+  /// 只用到卡片数量 / 顺序；`num` 参数就是卡片在该列表里的下标（`KnowledgeCard.position`）。
+  static Uri knowledgeUri(CourseIdentity item, int knowledgeId) {
+    const String fields =
+        'id,parentnodeid,indexorder,label,layer,name,status,'
+        'card.fields(id,knowledgeid,title,knowledgeTitile,description,cardorder).contentcard(all)';
+    return Uri.parse(
+      'https://mooc1-api.chaoxing.com/gas/knowledge'
+      '?id=$knowledgeId&courseid=${item.courseId}&fields=$fields&view=json',
+    );
+  }
+
+  /// 拉某节的卡片列表（纯只读）。失败时返回带 error 的结果；空卡片列表是合法的（暂无内容）。
+  static Future<KnowledgeCardsResult> fetchCards(
+    CourseIdentity item,
+    int knowledgeId, {
+    TextGet? get,
+    String? cookie,
+  }) async {
+    final CxResult r = await _client.text(
+      knowledgeUri(item, knowledgeId),
+      cookie: cookie,
+      get: get,
+    );
+    if (!r.ok) {
+      return KnowledgeCardsResult(
+        knowledgeId: knowledgeId,
+        error: r.errorWith('课程卡片接口没响应'),
+      );
+    }
+    final KnowledgeCardsResult parsed = parseCards(r.body!, knowledgeId: knowledgeId);
+    return parsed;
+  }
+
+  /// 解析 `gas/knowledge`（纯函数）：`data[0].card.data[]` → 按 `cardorder` 稳定排序。
+  static KnowledgeCardsResult parseCards(String body, {int knowledgeId = 0}) {
+    final Map<String, Object?>? json = CxHttp.asMap(body);
+    if (json == null) {
+      return KnowledgeCardsResult(knowledgeId: knowledgeId, error: '卡片响应不是 JSON');
+    }
+    final Object? data = json['data'];
+    if (data is! List || data.isEmpty) {
+      return KnowledgeCardsResult(knowledgeId: knowledgeId, error: '卡片响应缺少 data');
+    }
+    final Object? first = data.first;
+    if (first is! Map) {
+      return KnowledgeCardsResult(knowledgeId: knowledgeId, error: '卡片响应 data 格式不对');
+    }
+    final int id = CxHttp.intOf(first['id']);
+    final String title = CxHttp.str(first['name']);
+    final Object? card = first['card'];
+    final List<KnowledgeCardInfo> cards = <KnowledgeCardInfo>[];
+    if (card is Map) {
+      final Object? rows = card['data'];
+      if (rows is List) {
+        int seq = 0;
+        for (final Object? raw in rows) {
+          if (raw is! Map) continue;
+          final String cardId = CxHttp.str(raw['id']);
+          final int order = CxHttp.intOf(raw['cardorder']);
+          cards.add(KnowledgeCardInfo(
+            id: cardId,
+            title: CxHttp.str(raw['title']).isNotEmpty
+                ? CxHttp.str(raw['title'])
+                : CxHttp.str(raw['knowledgeTitile']),
+            order: order == 0 && raw['cardorder'] == null ? seq : order,
+          ));
+          seq++;
+        }
+      }
+    }
+    // 稳定按 cardorder 排序（order 相同保持服务端原顺序）。
+    final List<({int seq, KnowledgeCardInfo card})> indexed =
+        <({int seq, KnowledgeCardInfo card})>[
+      for (int i = 0; i < cards.length; i++) (seq: i, card: cards[i]),
+    ];
+    indexed.sort((({int seq, KnowledgeCardInfo card}) a,
+            ({int seq, KnowledgeCardInfo card}) b) {
+      final int c = a.card.order.compareTo(b.card.order);
+      return c != 0 ? c : a.seq.compareTo(b.seq);
+    });
+    return KnowledgeCardsResult(
+      knowledgeId: id == 0 ? knowledgeId : id,
+      title: title,
+      cards: indexed.map((({int seq, KnowledgeCardInfo card}) e) => e.card).toList(growable: false),
+    );
+  }
+
   /// 拉章节树（只认 cookie）。
   ///
   static const CxClient _client = CxClient();
@@ -43,9 +214,16 @@ class ChapterService {
     CourseIdentity item, {
     TextGet? get,
     String? cookie,
+    bool force = false,
   }) async {
     final int now = DateTime.now().millisecondsSinceEpoch;
     final Uri uri = treeUri(item);
+    // 只有默认真实取数才走缓存；单测 / 探针注入 get 或 cookie 时完全绕过。
+    final bool useCache = get == null && cookie == null;
+    if (useCache && !force) {
+      final ChapterTreeResult? hit = cached(item, nowMs: now);
+      if (hit != null) return hit;
+    }
     // 注入了 [get]（单测/探针）时走注入实现；默认用带状态码的实现，便于诊断。
     if (get != null) {
       final CxResult r = await _client.text(uri, cookie: cookie, get: get);
@@ -76,6 +254,9 @@ class ChapterService {
       );
     }
     final ChapterTreeResult parsed = parse(head, fetchedAt: now);
+    if (useCache && parsed.ok) {
+      await _writeCache(item, head, now);
+    }
     return ChapterTreeResult(
       courseName: parsed.courseName,
       jobCount: parsed.jobCount,

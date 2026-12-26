@@ -29,19 +29,19 @@ Future<void> openApkPage(
   required String url,
   void Function(String name, Map<String, Object?> payload)? onNotification,
   bool rootNavigator = false,
+  bool replace = false,
 }) {
   final NavigatorState nav = rootNavigator
       ? Navigator.of(context, rootNavigator: true)
       : Navigator.of(context);
-  return nav.push(
-    MaterialPageRoute<void>(
-      builder: (_) => WebConsolePage.apk(
-        title: title,
-        initialUrl: url,
-        onNotification: onNotification,
-      ),
+  final MaterialPageRoute<void> route = MaterialPageRoute<void>(
+    builder: (_) => WebConsolePage.apk(
+      title: title,
+      initialUrl: url,
+      onNotification: onNotification,
     ),
   );
+  return replace ? nav.pushReplacement(route) : nav.push(route);
 }
 
 /// 是否是**一次性考试入口**（历史/收藏里存了也没用）。

@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'package:study_app/core/api/course_api.dart';
+import 'package:study_app/core/auth/account.dart';
 import 'package:study_app/core/net/cx_client.dart';
 import 'package:study_app/core/net/cx_http.dart';
 
@@ -163,6 +164,28 @@ class CourseInfoService {
   static const CxClient _client =
       CxClient(referer: 'https://i.chaoxing.com/');
 
+  /// 「课程简介 / 考核标准 / 课程时间 / 考试安排」内存缓存（10 分钟）。
+  static const Duration detailsCacheTtl = Duration(minutes: 10);
+  static final Map<String, _DetailsCacheEntry> _detailsCache =
+      <String, _DetailsCacheEntry>{};
+
+  static String detailsCacheKey(CourseIdentity item) =>
+      '${Account.instance.uid}:${item.courseId}:${item.clazzId}:${item.personId}';
+
+  static CourseInfoResult? cachedDetails(CourseIdentity item, {int? nowMs}) {
+    final _DetailsCacheEntry? e = _detailsCache[detailsCacheKey(item)];
+    if (e == null) return null;
+    final int now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    if (now - e.at > detailsCacheTtl.inMilliseconds) return null;
+    return e.result;
+  }
+
+  static void invalidateDetails(CourseIdentity item) {
+    _detailsCache.remove(detailsCacheKey(item));
+  }
+
+  static void clearCache() => _detailsCache.clear();
+
   static Uri detailsUri(CourseIdentity item, {String cpi = ''}) => Uri.parse(
         'https://mooc1-api.chaoxing.com/phone/moocAnalysis/coursedetails-std-client'
         '?courseId=${item.courseId}&classId=${item.clazzId}'
@@ -280,13 +303,26 @@ class CourseInfoService {
     CourseIdentity item, {
     String? cookie,
     TextGet? get,
+    bool force = false,
   }) async {
+    final bool useCache = cookie == null && get == null;
+    if (useCache && !force) {
+      final CourseInfoResult? hit = cachedDetails(item);
+      if (hit != null) return hit;
+    }
     final CxResult r =
         await _client.text(detailsUri(item), cookie: cookie, get: get);
     if (!r.ok) {
       return CourseInfoResult(error: r.errorWith('课程信息接口没响应'));
     }
-    return parseDetails(r.body!);
+    final CourseInfoResult parsed = parseDetails(r.body!);
+    if (useCache && parsed.ok) {
+      _detailsCache[detailsCacheKey(item)] = _DetailsCacheEntry(
+        parsed,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+    }
+    return parsed;
   }
 
   /// 取班级成员：教师 + 第一页学生。
@@ -348,4 +384,11 @@ class CourseInfoService {
       error: null,
     );
   }
+}
+
+class _DetailsCacheEntry {
+  const _DetailsCacheEntry(this.result, this.at);
+
+  final CourseInfoResult result;
+  final int at;
 }

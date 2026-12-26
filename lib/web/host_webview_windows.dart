@@ -8,6 +8,7 @@ import 'package:webview_flutter_windows/webview_flutter_windows.dart';
 import 'package:study_app/core/settings/app_paths.dart';
 import 'package:study_app/web/web_host.dart';
 import 'package:study_app/web/web_host_registry.dart';
+import 'package:study_app/web/web_progress.dart';
 
 /// Windows 专用后端：`webview_flutter_windows`（WebView2 离屏合成 + 键盘焦点）。
 ///
@@ -111,9 +112,9 @@ class WindowsWebviewHost implements WebHost {
       onUrl(url);
     }) as StreamSubscription<Object?>);
     _subs.add(_controller.loadingState.listen((LoadingState state) {
-      // 没有 progress 百分比，只有状态：加载中给 0.15，结束给 1
-      final String n = state.name.toLowerCase();
-      onProgress(n.contains('loaded') || n.contains('finish') ? 1.0 : 0.15);
+      // 没有 progress 百分比，只有状态：none → 0 / loading → 0.15 /
+      // navigationCompleted → 1（之前按 loaded/finish 匹配不到枚举名，卡在 0.15）。
+      onProgress(progressForWindowsLoadingStateName(state.name));
     }) as StreamSubscription<Object?>);
     _subs.add(_controller.onLoadError.listen((WebErrorStatus status) {
       onError(status.toString());

@@ -8,7 +8,6 @@ import 'package:study_app/bridge/bridge_assets.dart';
 import 'package:study_app/bridge/bridge_dispatcher.dart';
 import 'package:study_app/bridge/bridge_handlers.dart';
 import 'package:study_app/core/auth/account.dart';
-import 'package:study_app/core/auth/cookie_codec.dart';
 import 'package:study_app/core/settings/app_settings.dart';
 import 'package:study_app/core/settings/host_config.dart';
 import 'package:study_app/core/sign/sign_location.dart';
@@ -29,11 +28,15 @@ import 'package:study_app/features/console/web_console/console_dialogs.dart';
 import 'package:study_app/features/console/web_console/console_format.dart';
 import 'package:study_app/features/console/web_console/console_info_sheet.dart';
 import 'package:study_app/features/console/web_console/console_log_sheet.dart';
+import 'package:study_app/features/console/web_console/console_segment_controller.dart';
+import 'package:study_app/features/console/web_console/console_session_ops.dart';
+import 'package:study_app/features/console/web_console/console_top_bar.dart';
 import 'package:study_app/features/console/web_console/console_url_dialog.dart';
 import 'package:study_app/features/console/web_console/console_widgets.dart';
 import 'package:study_app/web/active_web_hosts.dart';
 import 'package:study_app/web/web_cookie_sync.dart';
 import 'package:study_app/web/web_host.dart';
+import 'package:study_app/web/web_progress.dart';
 
 /// 通用网页控制台。
 ///
@@ -170,21 +173,14 @@ class WebConsoleState extends State<WebConsolePage> {
   /// `initialCookies` 是否已经写入过宿主（只写第一次加载）。
   bool _initialCookiesApplied = false;
 
-  /// 最近一次对齐 cookie 的 host（页内换子域时用来判断要不要重新同步）。
-  String _syncedHost = '';
-
-  /// cookie 同步串行链：页内连续跳转时按顺序同步，不并发读/写。
-  Future<void> _cookieSync = Future<void>.value();
-
   /// 收藏项带来的策略覆盖。
   UaPolicy? _policyOverride;
 
-  /// 页面要求的分段切换（`CLIENT_SEGMENT_CONTROL`），空 = 不显示。
-  List<({String title, String option})> _segments =
-      const <({String title, String option})>[];
+  /// 顶栏分段切换（`CLIENT_SEGMENT_CONTROL`）的状态与 WebView 探测。
+  late final ConsoleSegmentController _segmentCtl;
 
-  /// 当前选中的分段下标。
-  int _segmentIndex = 0;
+  /// cookie / 登录态自动保存等无 UI 会话操作。
+  late final ConsoleSessionOps _session;
 
   /// 页面智能提示 + 网页位置读取（扫描 / 去重 / 关闭记忆都在控制器里）。
   late final ConsoleAdviceController _adviceCtl;
@@ -236,7 +232,9 @@ class WebConsoleState extends State<WebConsolePage> {
       exitHost: _exitHost,
       onNotification: widget.onNotification,
       onLoginComplete: widget.popOnThirdLogin ? _completeThirdLogin : null,
-      onSegmentControl: _applySegmentControl,
+      onSegmentControl: (List<({String title, String option})> segments,
+              int defaultIndex) =>
+          _segmentCtl.apply(segments, defaultIndex),
       pickSignPhoto: () => pickSignPhotoInteractive(
         context: context,
         configuredPath: AppSettings.instance.signPhotoPath,
@@ -275,6 +273,22 @@ class WebConsoleState extends State<WebConsolePage> {
     // 的通道一起清掉。
     ActiveWebHosts.add(_host);
 
+    _session = ConsoleSessionOps(
+      host: _host,
+      log: _log,
+      currentUrl: () => _currentUrl,
+      fallbackUrl: () => _config.url,
+      injectAccountCookies: widget.injectAccountCookies,
+      isActive: () => mounted,
+    );
+    _segmentCtl = ConsoleSegmentController(
+      host: _host,
+      log: _log,
+      onChanged: () {
+        if (mounted) setState(() {});
+      },
+    );
+
     _adviceCtl = ConsoleAdviceController(
       host: _host,
       log: _log,
@@ -293,6 +307,7 @@ class WebConsoleState extends State<WebConsolePage> {
 
   @override
   void dispose() {
+    _segmentCtl.dispose();
     _adviceCtl.dispose();
     AppSettings.instance.removeListener(_onSettingsChanged);
     ActiveWebHosts.remove(_host);
@@ -309,177 +324,33 @@ class WebConsoleState extends State<WebConsolePage> {
     setState(() => _currentUrl = url);
     // 不依赖 onProgress：页面自己跳转 / 进度卡在 0.9x 时也要能识别。
     _adviceCtl.scheduleScans();
-    _syncCookieForHost(url);
-  }
-
-  /// 页内跳到另一个超星子域时，按新 host 重新对齐一次 cookie。
-  ///
-  /// 打开页面的首次同步在 [_applyConfigToHost] 里已经做过；这里处理后续跳转
-  /// （比如 302 到别的子域、页内点链接换域名）。非超星站点不碰。
-  void _syncCookieForHost(String url) {
-    final String host = Uri.tryParse(url)?.host ?? '';
-    if (host.isEmpty || host == _syncedHost) return;
-    _syncedHost = host;
-    if (!widget.injectAccountCookies || !WebCookieSync.isChaoxingHost(host)) return;
-    _cookieSync = _cookieSync.then((_) async {
-      if (!mounted) return;
-      try {
-        await WebCookieSync.sync(_host, url, Account.instance.cookie);
-      } catch (e) {
-        if (mounted) _log.add(LogKind.warn, 'cookie', '页内切换 host 同步失败：$e');
-      }
-    });
-  }
-
-  /// 顶栏分段切换（`CLIENT_SEGMENT_CONTROL`，作业/考试这类）。
-  ///
-  /// 有些页面（`mooc-ans/work/task-list`）自己就画了「作业/考试」（`div.top-div`），
-  /// 这时再画原生控件就会**重复显示**；所以先问页面一句，自带就不画。
-  Future<void> _applySegmentControl(
-    List<({String title, String option})> segments,
-    int defaultIndex,
-  ) async {
-    if (!mounted || segments.isEmpty) return;
-    final bool pageHasOwn = await _pageHasOwnSegmentSwitch(segments);
-    if (!mounted) return;
-    if (pageHasOwn) {
-      _log.add(LogKind.info, 'segment', '页面自带切换，跳过原生控件');
-      setState(() {
-        _segments = const <({String title, String option})>[];
-        _segmentIndex = 0;
-      });
-      return;
-    }
-    setState(() {
-      _segments = segments;
-      _segmentIndex = defaultIndex.clamp(0, segments.length - 1);
-    });
-  }
-
-  /// 页面里是否已经有同一组文字的可见切换条（有就别叠原生控件）。
-  Future<bool> _pageHasOwnSegmentSwitch(
-    List<({String title, String option})> segments,
-  ) async {
-    final String titles = jsonEncode(
-      <String>[for (final ({String title, String option}) s in segments) s.title],
-    );
-    final String js = '''
-(function (titles) {
-  var norm = function (s) { return (s || '').replace(/\\s+/g, '').trim(); };
-  var want = titles.map(norm).join('');
-  var all = document.querySelectorAll('div,ul,li,span');
-  for (var i = 0; i < all.length; i++) {
-    var e = all[i];
-    if (e.children.length > 8) continue;
-    if (norm(e.innerText) !== want) continue;
-    var r = e.getBoundingClientRect();
-    var cs = getComputedStyle(e);
-    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-    if (r.height > 0 && r.height < 80 && r.width < 640) return '1';
-  }
-  return '0';
-})($titles)
-''';
-    try {
-      return unwrapJsString(await _host.runJsResult(js)).trim() == '1';
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// 选中某个分段：执行页面给的 option（APK 里就是 `evaluateJavascript(option)`）。
-  Future<void> _selectSegment(int index) async {
-    if (index < 0 || index >= _segments.length) return;
-    setState(() => _segmentIndex = index);
-    final String js = _segments[index].option.trim();
-    if (js.isEmpty) return;
-    try {
-      await _host.runJs(js);
-      _log.add(LogKind.info, 'segment', '${_segments[index].title} → $js');
-    } catch (e) {
-      _log.add(LogKind.error, 'segment', '$e');
-    }
+    _session.syncCookieForHost(url);
   }
 
   void _onProgress(double value) {
     if (!mounted) return;
+    final double v = normalizeWebProgress(value);
+    final bool done = v >= 1.0;
     setState(() {
-      _progress = value;
+      _progress = v;
       // 新文档开始加载：上一页的分段切换 / 智能提示作废（页面需要会重新发通知）。
       // 放在加载态而不是 url 事件里，是为了不被"晚到的 url 事件"误清。
-      if (value < 1 && _segments.isNotEmpty) {
-        _segments = const <({String title, String option})>[];
-        _segmentIndex = 0;
+      if (!done) {
+        _segmentCtl.clear();
+        _adviceCtl.clearOnLoadStart();
       }
-      if (value < 1) _adviceCtl.clearOnLoadStart();
     });
-    if (value >= 0.99) {
+    if (done) {
       _readPageTitle();
       _recordHistory();
-      _reportCookieCount();
-      _autoCaptureSession();
+      _session.reportCookieCount();
+      _session.autoCaptureSession();
       _adviceCtl.scheduleScans();
     }
   }
 
   /// 从当前网页读位置（委托给提示控制器；位置库/位置签到共用）。
   Future<PageLocationData?> _readPageLocation() => _adviceCtl.readPageLocation();
-
-  /// **登录后自动落盘**。
-  ///
-  /// 每次加载完成都看一眼 cookie：出现 `_uid=` 且与已保存的不同就自动保存，
-  /// 用户登录完直接关页也不会丢登录态。
-  /// （只写 App 自己的会话文件，不动 WebView 的 profile —— 那份由 WebView2 自己持久化。）
-  Future<void> _autoCaptureSession() async {
-    final String url = _currentUrl.isEmpty ? _config.url : _currentUrl;
-    if (url.isEmpty) return;
-    try {
-      final String cookie = CookieCodec.normalize(await _host.readCookies(url));
-      if (!cookie.contains('_uid=')) return;
-      final String current = CookieCodec.normalize(Account.instance.cookie);
-      final String curUid = Account.uidFromCookie(current);
-      final String newUid = Account.uidFromCookie(cookie);
-      // 同账号：合并（新值覆盖同名项）；换账号/新登录：整份替换（不能把旧号字段混进来）。
-      final String expected = (current.isNotEmpty &&
-              curUid.isNotEmpty &&
-              curUid == newUid)
-          ? CookieCodec.merge(current, cookie)
-          : cookie;
-      if (expected == current) return;
-      final bool beforeLoggedIn = Account.instance.loggedIn;
-      final String beforeUid = Account.instance.uid;
-      await Account.instance.save(cookie);
-      // 新登录 / 换号，或这个账号还没有签名凭据 → 顺手换一次 SSO。
-      final bool accountChanged =
-          !beforeLoggedIn || beforeUid != Account.instance.uid;
-      if (accountChanged || !Account.instance.hasSsoCredential) {
-        final SsoBootstrapResult sso = await refreshSsoCredential();
-        _log.add(LogKind.info, 'session',
-            '登录态已自动保存：${Account.instance.describe()}；${sso.message}');
-      } else {
-        _log.add(LogKind.info, 'session',
-            '登录态已自动保存：${Account.instance.describe()}');
-      }
-    } catch (e) {
-      _log.add(LogKind.warn, 'session', '自动保存失败：$e');
-    }
-  }
-
-  /// 加载完成后读一次 cookie 条数记进日志 —— 用来验证「cookie 通道是否真的通」，
-  /// 也是排查「明明登录了但页面还是未登录」的第一条线索。
-  Future<void> _reportCookieCount() async {
-    final String url = _currentUrl.isEmpty ? _config.url : _currentUrl;
-    if (url.isEmpty) return;
-    try {
-      final String cookie = CookieCodec.normalize(await _host.readCookies(url));
-      final int n = cookie.isEmpty
-          ? 0
-          : cookie.split(';').where((String s) => s.contains('=')).length;
-      _log.add(LogKind.info, 'cookie', '$url → $n 条（含 HttpOnly）');
-    } catch (e) {
-      _log.add(LogKind.warn, 'cookie', '读取失败：$e');
-    }
-  }
 
   /// `CLIENT_THIRD_LOGIN` 完成：保存/换 SSO 由桥做，这里只负责关闭页面。
   Future<void> _completeThirdLogin() async {
@@ -640,7 +511,7 @@ class WebConsoleState extends State<WebConsolePage> {
     // 再只写父域一份）；`injectAccountCookies=false` 且无 initialCookies
     // （登录页，clearCookiesOnStart）完全不碰。
     if (firstInitial || widget.injectAccountCookies) {
-      _syncedHost = Uri.tryParse(_config.url)?.host ?? _syncedHost;
+      _session.markHostSynced(_config.url);
       await WebCookieSync.sync(_host, _config.url, cookie);
     }
   }
@@ -859,15 +730,6 @@ class WebConsoleState extends State<WebConsolePage> {
     return '${uri.host}$path';
   }
 
-  /// 左返回：**先退网页**，网页没有可退的历史时才退出当前页面。
-  Widget _buildLeading(BuildContext context) {
-    return IconButton(
-      tooltip: '返回',
-      icon: const Icon(Icons.arrow_back, size: 20),
-      onPressed: _goBackOrClose,
-    );
-  }
-
   Future<void> _goBackOrClose() async {
     bool can = false;
     try {
@@ -896,62 +758,28 @@ class WebConsoleState extends State<WebConsolePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        leading: widget.embedded ? null : _buildLeading(context),
-        titleSpacing: widget.embedded ? 12 : 0,
-        title: InkWell(
-          // 点标题 = 改地址
-          onTap: _promptUrl,
-          borderRadius: BorderRadius.circular(8),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                Text(
-                  _displayTitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
-                Text(
-                  _hostLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                ),
-              ],
-            ),
-          ),
+      appBar: ConsoleTopBar(
+        embedded: widget.embedded,
+        displayTitle: _displayTitle,
+        hostLabel: _hostLabel,
+        progress: _progress,
+        segments: _segmentCtl.segments,
+        segmentIndex: _segmentCtl.index,
+        onSegmentSelected: _segmentCtl.select,
+        extraActions: widget.extraActions,
+        showBookmarks: widget.showBookmarks,
+        onBack: _goBackOrClose,
+        onTitleTap: _promptUrl,
+        onReload: _reloadPage,
+        onInfo: _openInfo,
+        onFavorites: _openFavorites,
+        onHistory: _openHistory,
+        onLocations: () => showSignLocationLibrary(
+          context,
+          readPageLocation: _readPageLocation,
         ),
-        actions: _buildActionWidgets(context),
-        bottom: PreferredSize(
-          preferredSize: Size.fromHeight(_segments.isEmpty ? 3 : 52),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              if (_segments.isNotEmpty)
-                ConsoleSegmentBar(
-                  segments: _segments,
-                  index: _segmentIndex,
-                  onSelected: _selectSegment,
-                ),
-              SizedBox(
-                height: 3,
-                child: _progress > 0 && _progress < 1
-                    ? LinearProgressIndicator(value: _progress, minHeight: 3)
-                    : const SizedBox(height: 3),
-              ),
-            ],
-          ),
-        ),
+        onSettings: _openSettings,
+        onExit: () => Navigator.of(context).pop(),
       ),
       body: Column(
         children: <Widget>[
@@ -978,77 +806,6 @@ class WebConsoleState extends State<WebConsolePage> {
         ],
       ),
     );
-  }
-
-  /// 顶栏按钮：刷新 / 信息常驻；「更多」里是收藏夹、历史记录、位置库、桥设置、退出。
-  ///
-  /// **更多菜单常驻**；「退出」= 直接退出本页，不退网页；收藏与历史为两个独立入口。
-  List<Widget> _buildActionWidgets(BuildContext context) {
-    return <Widget>[
-      ...widget.extraActions,
-      IconButton(
-        tooltip: '刷新',
-        icon: const Icon(Icons.refresh, size: 22),
-        onPressed: _reloadPage,
-      ),
-      IconButton(
-        tooltip: '状态 / 自检 / 日志',
-        icon: const Icon(Icons.info_outline, size: 22),
-        onPressed: _openInfo,
-      ),
-      PopupMenuButton<String>(
-        tooltip: '更多',
-        icon: const Icon(Icons.more_vert),
-        onSelected: (String id) {
-          switch (id) {
-            case 'favorites':
-              _openFavorites();
-              break;
-            case 'history':
-              _openHistory();
-              break;
-            case 'locations':
-              showSignLocationLibrary(
-                context,
-                readPageLocation: _readPageLocation,
-              );
-              break;
-            case 'settings':
-              _openSettings();
-              break;
-            case 'exit':
-              // 直接退出本页：不调用 goBack，页面不会再退一层
-              Navigator.of(context).pop();
-              break;
-          }
-        },
-        itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-          if (widget.showBookmarks)
-            const PopupMenuItem<String>(
-              value: 'favorites',
-              child: ConsoleMenuRow(Icons.star_outline, '收藏夹'),
-            ),
-          if (widget.showBookmarks)
-            const PopupMenuItem<String>(
-              value: 'history',
-              child: ConsoleMenuRow(Icons.history, '历史记录'),
-            ),
-          const PopupMenuItem<String>(
-            value: 'locations',
-            child: ConsoleMenuRow(Icons.place_outlined, '位置库'),
-          ),
-          const PopupMenuItem<String>(
-            value: 'settings',
-            child: ConsoleMenuRow(Icons.tune, '桥设置'),
-          ),
-          const PopupMenuDivider(),
-          const PopupMenuItem<String>(
-            value: 'exit',
-            child: ConsoleMenuRow(Icons.exit_to_app, '退出'),
-          ),
-        ],
-      ),
-    ];
   }
 
   /// 顶栏/信息面板里显示的一句话：本页 UA 属于哪一端。
